@@ -13,21 +13,23 @@ from .calculations import LeapDayPolicy
 from .const import (
     CONF_ADVANCE_NOTICE_DAYS,
     CONF_EMIT_DAY_OF,
+    CONF_EXPIRED_REMINDERS,
     CONF_LEAP_DAY_POLICY,
     CONF_SHOW_PANEL,
     CONF_TRIGGER_TIME,
     CONF_UPCOMING_DAYS,
     DEFAULT_ADVANCE_NOTICE_DAYS,
     DEFAULT_EMIT_DAY_OF,
+    DEFAULT_EXPIRED_REMINDERS,
     DEFAULT_LEAP_DAY_POLICY,
     DEFAULT_SHOW_PANEL,
     DEFAULT_TRIGGER_TIME,
     DEFAULT_UPCOMING_DAYS,
     DOMAIN,
+    EXPIRED_REMINDERS,
     NAME,
 )
 from .helpers import normalize_advance_notice_days
-from .schema import coerce_integer
 
 
 class AnnualEventsConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
@@ -62,30 +64,25 @@ class AnnualEventsOptionsFlow(config_entries.OptionsFlow):
         """Manage integration options."""
         errors: dict[str, str] = {}
         if user_input is not None:
+            # The frontend can serialize int + Range, unlike a custom validator.
+            # bool is an int subclass, so reject it explicitly as well.
+            if isinstance(user_input[CONF_UPCOMING_DAYS], bool):
+                errors[CONF_UPCOMING_DAYS] = "invalid_upcoming_days"
             try:
-                user_input[CONF_ADVANCE_NOTICE_DAYS] = list(
-                    normalize_advance_notice_days(user_input.get(CONF_ADVANCE_NOTICE_DAYS))
-                )
+                days = normalize_advance_notice_days(user_input.get(CONF_ADVANCE_NOTICE_DAYS))
             except ValueError:
                 errors[CONF_ADVANCE_NOTICE_DAYS] = "invalid_advance_notice_days"
-            else:
-                return self.async_create_entry(title="", data=user_input)
+            if not errors:
+                return self.async_create_entry(
+                    title="", data={**user_input, CONF_ADVANCE_NOTICE_DAYS: list(days)}
+                )
 
-        options = self.config_entry.options
-        raw_advance = (
-            user_input.get(CONF_ADVANCE_NOTICE_DAYS)
-            if user_input is not None
-            else options.get(CONF_ADVANCE_NOTICE_DAYS, DEFAULT_ADVANCE_NOTICE_DAYS)
-        )
+        options = {**self.config_entry.options, **(user_input or {})}
+        raw_advance = options.get(CONF_ADVANCE_NOTICE_DAYS, DEFAULT_ADVANCE_NOTICE_DAYS)
         if isinstance(raw_advance, list):
             advance_default = ", ".join(str(value) for value in raw_advance)
         else:
-            try:
-                advance_default = ", ".join(
-                    str(value) for value in normalize_advance_notice_days(raw_advance)
-                )
-            except ValueError:
-                advance_default = str(DEFAULT_ADVANCE_NOTICE_DAYS)
+            advance_default = str(raw_advance) if raw_advance is not None else ""
 
         return self.async_show_form(
             step_id="init",
@@ -105,7 +102,7 @@ class AnnualEventsOptionsFlow(config_entries.OptionsFlow):
                     vol.Required(
                         CONF_UPCOMING_DAYS,
                         default=options.get(CONF_UPCOMING_DAYS, DEFAULT_UPCOMING_DAYS),
-                    ): vol.All(coerce_integer, vol.Range(min=1, max=3660)),
+                    ): vol.All(int, vol.Range(min=1, max=3660)),
                     vol.Required(
                         CONF_SHOW_PANEL,
                         default=options.get(CONF_SHOW_PANEL, DEFAULT_SHOW_PANEL),
@@ -122,6 +119,16 @@ class AnnualEventsOptionsFlow(config_entries.OptionsFlow):
                         CONF_EMIT_DAY_OF,
                         default=options.get(CONF_EMIT_DAY_OF, DEFAULT_EMIT_DAY_OF),
                     ): selector.BooleanSelector(),
+                    vol.Required(
+                        CONF_EXPIRED_REMINDERS,
+                        default=options.get(CONF_EXPIRED_REMINDERS, DEFAULT_EXPIRED_REMINDERS),
+                    ): selector.SelectSelector(
+                        selector.SelectSelectorConfig(
+                            options=list(EXPIRED_REMINDERS),
+                            mode=selector.SelectSelectorMode.DROPDOWN,
+                            translation_key="expired_reminders",
+                        )
+                    ),
                 }
             ),
         )

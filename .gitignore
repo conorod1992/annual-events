@@ -9,3 +9,6 @@ __pycache__/
 htmlcov/
 coverage.xml
 .storage/
+build/
+*.egg-info/
+test-results/
