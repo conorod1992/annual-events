@@ -22,17 +22,73 @@ jobs:
         with:
           node-version: "24"
       - name: Install development dependencies
-        run: python -m pip install --upgrade pip && python -m pip install ".[dev]"
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install ".[dev]"
+          python -m pip check
+          python -m pip freeze
       - name: Format
         run: ruff format --check .
       - name: Lint
         run: ruff check .
       - name: Frontend syntax
-        run: node --check custom_components/annual_events/frontend/annual-events-panel.js
+        run: |
+          for module in custom_components/annual_events/frontend/*.js; do
+            node --check "$module"
+          done
       - name: Type check
         run: mypy custom_components/annual_events
       - name: Test
-        run: pytest --cov=custom_components.annual_events --cov-report=term-missing --cov-report=xml
+        run: python -m pytest --cov=custom_components.annual_events --cov-report=term-missing --cov-report=xml
+
+  compatibility:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        core: [7, 10]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+          cache: pip
+          cache-dependency-path: requirements/core-${{ matrix.core }}.txt
+      - name: Install matching Core and pytest plugin
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements/core-${{ matrix.core }}.txt
+          python -m pip check
+          python -m pip freeze
+      - run: python -m pytest -rs
+
+  live:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, firefox, webkit]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+          cache: pip
+          cache-dependency-path: requirements/live.txt
+      - name: Install real Core, frontend and browser
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements/live.txt
+          python -m pip check
+          python -m pip freeze
+          python -m playwright install --with-deps ${{ matrix.engine }}
+      - name: Check disk failure, reload and quarantine with real files
+        if: matrix.engine == 'chromium'
+        run: |
+          python -m tests_live.run --storage
+          python -m tests_live.run --corrupt
+      - name: Exercise Core, Assist and the panel
+        run: python -m tests_live.run --engine ${{ matrix.engine }}
 
   hassfest:
     runs-on: ubuntu-latest

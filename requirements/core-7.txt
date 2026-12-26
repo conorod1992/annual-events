@@ -1,0 +1,6 @@
+# Compatibility run only. The reference environment is defined by pyproject.toml.
+homeassistant==2026.7.0
+pytest-homeassistant-custom-component==0.13.344
+bluetooth-auto-recovery==1.6.4
+habluetooth==6.25.1
+home-assistant-frontend==20260624.3

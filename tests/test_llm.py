@@ -13,7 +13,8 @@ from custom_components.annual_events.manager import AnnualEventsManager
 
 from .conftest import MemoryStorage, event_data
 
-async_get_tools = pytest.importorskip("custom_components.annual_events.llm").async_get_tools
+pytest.importorskip("homeassistant.components.llm")
+from custom_components.annual_events.llm import async_get_tools
 
 
 async def test_llm_read_tools(hass, freezer):

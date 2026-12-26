@@ -21,12 +21,18 @@ dev = [
   "bluetooth-auto-recovery==1.6.4",
   "hassil==3.11.0",
   "home-assistant-intents==2026.7.30",
-  "pytest>=8.4,<10",
-  "pytest-asyncio>=1.0,<2",
+  "pytest==9.0.3",
+  "pytest-asyncio==1.4.0",
   "pytest-homeassistant-custom-component==0.13.357",
-  "ruff>=0.16,<0.17",
-  "mypy>=1.19,<2",
+  "ruff==0.16.10",
+  "mypy==1.20.2",
 ]
+
+[tool.setuptools.packages.find]
+include = ["custom_components.annual_events"]
+
+[tool.setuptools.package-data]
+"custom_components.annual_events" = ["manifest.json", "services.yaml", "translations/*.json", "frontend/*.js"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

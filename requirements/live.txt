@@ -1,0 +1,26 @@
+# Separate Core environment with frontend, Recorder, Assist and Playwright.
+homeassistant==2026.12.3
+playwright==1.63.0
+aiohttp-fast-zlib==0.3.0
+av==19.0.2
+fnv-hash-fast==2.0.3
+go2rtc-client==0.4.0
+ha-ffmpeg==3.2.2
+home-assistant-frontend==20261125.7
+home-assistant-intents==2026.12.1
+mutagen==1.48.1
+Pillow==13.0.0
+pyopenssl==26.4.0
+SQLAlchemy==2.1.9
+numpy==2.3.2
+PyTurboJPEG==1.8.3
+aiohasupervisor==0.11.0
+gazetteer-matcher==1.1.0
+hassil==3.13.1
+infrared-protocols==10.9.0
+pymicro-vad==1.0.1
+pyspeex-noise==1.0.2
+rf-protocols==4.3.0
+psutil-home-assistant==0.0.1
+habluetooth==10.0.1
+bluetooth-auto-recovery==1.7.2
