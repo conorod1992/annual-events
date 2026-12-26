@@ -1,0 +1,197 @@
+{
+  "title": "Jahrestage",
+  "issues": {
+    "collection_integrity": {
+      "title": "Daten der Jahrestage prüfen",
+      "description": "Die gespeicherte Sammlung ist unvollständig oder konnte nicht überprüft werden. Änderungen und Erinnerungen sind pausiert. Prüfe die Protokolle und Sicherungen. Bewahre die aktuellen Dateien auf. Stelle die Sammlung bei gestopptem Home Assistant wieder her und lade die Integration anschließend neu."
+    },
+    "reminder_storage": {
+      "title": "Erinnerungsverlauf der Jahrestage prüfen",
+      "description": "Die letzte Prüfung konnte nicht sicher abgeschlossen werden. Prüfe den freien Speicher und die Protokolle. Die Integration versucht es erneut. Bei einem beschädigten Verlauf solltest du eine Sicherung wiederherstellen und die Integration neu laden."
+    },
+    "invalid_history": {
+      "title": "Ungültige Einträge im Erinnerungsverlauf",
+      "description": "Gültige Einträge wurden beibehalten, ungültige Einträge übersprungen. Einzelne Erinnerungen können sich wiederholen. Prüfe Sicherungen und Protokolle, bevor du diese Meldung schließt."
+    }
+  },
+  "config": {
+    "step": {
+      "user": {
+        "title": "Jahrestage einrichten",
+        "description": "Erstelle eine lokale Sammlung für Geburtstage, Jahrestage, Gedenktage, Feiertage und andere jährlich wiederkehrende Termine."
+      }
+    },
+    "abort": {
+      "single_instance_allowed": "Jahrestage ist bereits eingerichtet."
+    }
+  },
+  "options": {
+    "error": {
+      "invalid_advance_notice_days": "Gib ganze Zahlen von 1 bis 366 durch Kommas getrennt ein oder lass das Feld leer.",
+      "invalid_upcoming_days": "Gib eine ganze Zahl von 1 bis 3660 ein."
+    },
+    "step": {
+      "init": {
+        "title": "Einstellungen für Jahrestage",
+        "data": {
+          "leap_day_policy": "29. Februar",
+          "upcoming_days": "Zeitraum für kommende Termine (Tage)",
+          "show_panel": "Jahrestage in der Seitenleiste anzeigen",
+          "advance_notice_days": "Tage im Voraus",
+          "trigger_time": "Tägliche Prüfung um",
+          "emit_day_of": "Auch am Tag des Termins erinnern",
+          "expired_reminders": "Verpasste Erinnerungen nach einem Ausfall"
+        },
+        "data_description": {
+          "leap_day_policy": "Lege fest, wann der 29. Februar in Jahren ohne Schalttag berücksichtigt wird.",
+          "upcoming_days": "Der Zähler umfasst heute und die angegebene Anzahl der folgenden Tage.",
+          "show_panel": "Beim Ausblenden bleiben Termine, Entitäten, Aktionen und Erinnerungen aktiv.",
+          "advance_notice_days": "Gib die Tage durch Kommas getrennt ein, zum Beispiel 30, 7, 1. Für keine Vorabhinweise lass das Feld leer.",
+          "trigger_time": "Ortszeit in der Zeitzone von Home Assistant.",
+          "emit_day_of": "Am Tag des Termins ein zusätzliches Ereignis auslösen.",
+          "expired_reminders": "Für vergangene Termine und überholte Vorabhinweise. Die Zusammenfassung löst ein separates Ereignis mit der Anzahl aus."
+        }
+      }
+    }
+  },
+  "selector": {
+    "expired_reminders": {
+      "options": {
+        "replay": "Einzeln nachholen",
+        "skip": "Abgelaufene Hinweise überspringen",
+        "summary": "Anzahl je verpasster Prüfung senden"
+      }
+    },
+    "leap_day_policy": {
+      "options": {
+        "feb_28": "Am 28. Februar",
+        "mar_1": "Am 1. März",
+        "leap_only": "Nur in Schaltjahren"
+      }
+    },
+    "proactive_mode": {
+      "options": {
+        "default": "Integrationseinstellungen verwenden",
+        "custom": "Eigener Zeitplan",
+        "off": "Aus"
+      }
+    }
+  },
+  "entity": {
+    "sensor": {
+      "next_annual_event": { "name": "Nächster Jahrestag" },
+      "next_important_annual_event": { "name": "Nächster wichtiger Jahrestag" },
+      "next_annual_event_name": { "name": "Name des nächsten Jahrestags" },
+      "next_important_annual_event_name": { "name": "Name des nächsten wichtigen Jahrestags" },
+      "upcoming_annual_events": { "name": "Kommende Jahrestage" }
+    }
+  },
+  "services": {
+    "create_event": {
+      "name": "Termin erstellen",
+      "description": "Erstellt einen lokalen Jahrestag und gibt auf Wunsch den neuen Datensatz zurück.",
+      "fields": {
+        "name": { "name": "Name", "description": "Anzeigename mit höchstens 120 Zeichen." },
+        "month": { "name": "Monat", "description": "Kalendermonat von 1 bis 12." },
+        "day": { "name": "Tag", "description": "Gültiger Tag im gewählten Monat." },
+        "year": { "name": "Ursprüngliches Jahr", "description": "Jahr von 1 bis 9999, falls bekannt. Die Zählung beginnt bei null." },
+        "category": { "name": "Kategorie", "description": "Eine vorgegebene oder eigene Kategorie." },
+        "aliases": { "name": "Aliase", "description": "Alternative Namen für Suche und Sprachsteuerung." },
+        "icon": { "name": "Symbol", "description": "Optionales Material-Design-Symbol." },
+        "notes": { "name": "Notizen", "description": "Nur für Administratoren sichtbar und in Sicherungen enthalten." },
+        "important": { "name": "Wichtig", "description": "Den Termin als wichtig markieren." },
+        "enabled": { "name": "Aktiv", "description": "Den Termin in aktiven Abfragen und Entitäten berücksichtigen." },
+        "expose_entity": { "name": "Eigenen Sensor erstellen", "description": "Für den aktiven Termin einen Sensor mit beständiger Kennung erstellen." },
+        "share_with_assist": { "name": "Mit Assist teilen", "description": "Assist darf den aktiven Termin über Namen und Aliase finden und Datum sowie Anzahl der Jahre übermitteln. Dein Anbieter kann das Ergebnis verarbeiten." },
+        "expose_year": { "name": "Ursprüngliches Jahr am Sensor anzeigen", "description": "Das ursprüngliche Jahr in den Attributen anzeigen. Auch aus der Anzahl der Jahre lässt sich das Jahr ableiten." },
+        "proactive_mode": { "name": "Erinnerungen", "description": "Integrationseinstellungen oder einen eigenen Zeitplan verwenden oder Erinnerungen ausschalten." },
+        "proactive_advance_days": { "name": "Tage im Voraus", "description": "Ganze Kalendertage von 1 bis 366 für den eigenen Zeitplan." },
+        "proactive_day_of": { "name": "Am Tag des Termins", "description": "Beim eigenen Zeitplan auch am Tag des Termins ein Ereignis auslösen." }
+      }
+    },
+    "update_event": {
+      "name": "Termin aktualisieren",
+      "description": "Ändert die angegebenen Felder eines Termins und gibt auf Wunsch den Datensatz zurück.",
+      "fields": {
+        "expected_updated_at": { "name": "Erwarteter Änderungszeitpunkt", "description": "Nur fortfahren, wenn der Wert von updated_at noch übereinstimmt." },
+        "event_id": { "name": "Termin-ID", "description": "Eindeutige, beständige ID des Termins." },
+        "name": { "name": "Name", "description": "Anzeigename mit höchstens 120 Zeichen." },
+        "month": { "name": "Monat", "description": "Kalendermonat von 1 bis 12." },
+        "day": { "name": "Tag", "description": "Gültiger Tag im gewählten Monat." },
+        "year": { "name": "Ursprüngliches Jahr", "description": "Ursprüngliches Jahr oder null, wenn es unbekannt ist." },
+        "category": { "name": "Kategorie", "description": "Eine vorgegebene oder eigene Kategorie." },
+        "aliases": { "name": "Aliase", "description": "Neue Liste alternativer Namen." },
+        "icon": { "name": "Symbol", "description": "Material-Design-Symbol oder null zum Entfernen." },
+        "notes": { "name": "Notizen", "description": "Notizen für Administratoren oder null zum Löschen." },
+        "important": { "name": "Wichtig", "description": "Den Termin als wichtig markieren." },
+        "enabled": { "name": "Aktiv", "description": "Den Termin in aktiven Abfragen und Entitäten berücksichtigen." },
+        "expose_entity": { "name": "Eigenen Sensor erstellen", "description": "Für den aktiven Termin einen Sensor mit beständiger Kennung erstellen." },
+        "share_with_assist": { "name": "Mit Assist teilen", "description": "Assist darf den aktiven Termin über Namen und Aliase finden und Datum sowie Anzahl der Jahre übermitteln. Dein Anbieter kann das Ergebnis verarbeiten." },
+        "expose_year": { "name": "Ursprüngliches Jahr am Sensor anzeigen", "description": "Das ursprüngliche Jahr in den Attributen anzeigen. Auch aus der Anzahl der Jahre lässt sich das Jahr ableiten." },
+        "proactive_mode": { "name": "Erinnerungen", "description": "Integrationseinstellungen oder einen eigenen Zeitplan verwenden oder Erinnerungen ausschalten." },
+        "proactive_advance_days": { "name": "Tage im Voraus", "description": "Ganze Kalendertage von 1 bis 366 für den eigenen Zeitplan." },
+        "proactive_day_of": { "name": "Am Tag des Termins", "description": "Beim eigenen Zeitplan auch am Tag des Termins ein Ereignis auslösen." }
+      }
+    },
+    "delete_event": {
+      "name": "Termin löschen",
+      "description": "Löscht den Termin mit der angegebenen ID dauerhaft.",
+      "fields": {
+        "expected_updated_at": { "name": "Erwarteter Änderungszeitpunkt", "description": "Nur fortfahren, wenn der Wert von updated_at noch übereinstimmt." },
+        "event_id": { "name": "Termin-ID", "description": "Eindeutige, beständige ID des Termins." }
+      }
+    },
+    "search": {
+      "name": "Jahrestage suchen",
+      "description": "Gibt nach Relevanz sortierte Kurzangaben zurück. Nur Administratoren und lokale Automationen können inaktive Termine abfragen.",
+      "fields": {
+        "query": { "name": "Suchbegriff", "description": "Name oder Kategorie. Administratoren und Automationen können auch nach Aliasen suchen." },
+        "category": { "name": "Kategorie", "description": "Optional nach Kategorie filtern." },
+        "enabled": { "name": "Status", "description": "Optional nach aktiven oder inaktiven Terminen filtern." },
+        "limit": { "name": "Höchstzahl", "description": "Maximale Anzahl von Treffern zwischen 1 und 100." }
+      }
+    },
+    "get_upcoming": {
+      "name": "Kommende Jahrestage abrufen",
+      "description": "Gibt alle Vorkommen von heute bis einschließlich zum letzten Tag des Zeitraums zurück.",
+      "fields": {
+        "days": { "name": "Tage", "description": "Anzahl der folgenden Kalendertage von 0 bis 3660." },
+        "limit": { "name": "Höchstzahl", "description": "Maximale Anzahl von Treffern zwischen 1 und 100." },
+        "category": { "name": "Kategorie", "description": "Optional nach Kategorie filtern." },
+        "important_only": { "name": "Nur wichtige Termine", "description": "Nur als wichtig markierte Termine zurückgeben." }
+      }
+    },
+    "get_between": {
+      "name": "Jahrestage im Zeitraum abrufen",
+      "description": "Gibt die Termine im angegebenen Zeitraum einschließlich beider Grenzen zurück.",
+      "fields": {
+        "start": { "name": "Startdatum", "description": "Erster Tag des Zeitraums." },
+        "end": { "name": "Enddatum", "description": "Letzter Tag des Zeitraums." },
+        "limit": { "name": "Höchstzahl", "description": "Maximale Anzahl von Treffern zwischen 1 und 5000." },
+        "category": { "name": "Kategorie", "description": "Optional nach Kategorie filtern." },
+        "important_only": { "name": "Nur wichtige Termine", "description": "Nur als wichtig markierte Termine zurückgeben." }
+      }
+    },
+    "get_next": {
+      "name": "Nächsten Jahrestag abrufen",
+      "description": "Gibt den nächsten aktiven Termin als strukturierte Daten zurück.",
+      "fields": {
+        "category": { "name": "Kategorie", "description": "Optional nach Kategorie filtern." },
+        "important_only": { "name": "Nur wichtige Termine", "description": "Nur als wichtig markierte Termine zurückgeben." }
+      }
+    },
+    "get_for_date": {
+      "name": "Jahrestage für ein Datum abrufen",
+      "description": "Gibt die aktiven Termine an einem bestimmten Kalendertag zurück.",
+      "fields": {
+        "date": { "name": "Datum", "description": "Lokales Kalenderdatum der Abfrage." },
+        "category": { "name": "Kategorie", "description": "Optional nach Kategorie filtern." },
+        "important_only": { "name": "Nur wichtige Termine", "description": "Nur als wichtig markierte Termine zurückgeben." }
+      }
+    }
+  },
+  "exceptions": {
+    "not_found": { "message": "Der Jahrestag wurde nicht gefunden." },
+    "invalid_format": { "message": "Die Angaben zum Jahrestag sind ungültig." }
+  }
+}

@@ -377,7 +377,7 @@ Backups, downloaded JSON, action inputs, automation traces and historical Home A
 
 ### Recovering damaged storage
 
-1. Stop editing and check **Settings → System → Repairs**. If only some rows are valid, the collection is read-only and reminders are paused. An unreadable or missing established collection blocks setup.
+1. Stop editing and check **Settings → System → Repairs**. If a save could not be verified, reload the integration and check for the change before trying again. If only some rows are valid, the collection is read-only and reminders are paused. An unreadable or missing established collection blocks setup.
 2. Preserve the current files, any `.corrupt.*` copies and your most recent Home Assistant backup. Check disk space and permissions before restoring.
 3. Restore a known good Home Assistant backup. For a selective file restore, stop Home Assistant first. Keep `.storage/annual_events.events`, `.storage/annual_events.collection` and `.storage/annual_events.deliveries.<owner>` from the same snapshot. The owner is the collection’s retained original entry ID. Backups from 1.2.1 predate the collection identity file.
 4. Start Home Assistant and check the event count, custom sensor labels and reminder status. Compare newer records with the preserved copies before merging them. Restoring old reminder history can repeat later deliveries.
@@ -411,14 +411,14 @@ ruff format --check .
 ruff check .
 for module in custom_components/annual_events/frontend/*.js; do node --check "$module" || exit 1; done
 mypy custom_components/annual_events
-pytest --cov=custom_components.annual_events --cov-report=term-missing
+python -m pytest --cov=custom_components.annual_events --cov-report=term-missing
 ```
 
 [CI](.github/workflows/ci.yml) also runs minimum and newer Core tests, hassfest, HACS validation and [live browser checks](tests_live/README.md). Live checks use a separate environment because the test plugin may lag Core releases.
 
 ## Current limitations
 
-JSON transfers cover Annual Events records only. CSV, ICS, vCard and external holiday providers are outside this integration. The panel includes English and German. Home Assistant configuration flows and action descriptions currently use English.
+JSON transfers cover Annual Events records only. CSV, ICS, vCard and external holiday providers are outside this integration. The panel, configuration forms and action descriptions include English and German. Other languages fall back to English.
 
 ## License
 

@@ -32,6 +32,7 @@ create_event:
     proactive_mode:
       selector:
         select:
+          translation_key: proactive_mode
           options: [default, custom, "off"]
     proactive_advance_days:
       selector: { text: { multiple: true } }
@@ -59,6 +60,7 @@ update_event:
     proactive_mode:
       selector:
         select:
+          translation_key: proactive_mode
           options: [default, custom, "off"]
     proactive_advance_days:
       selector: { text: { multiple: true } }

@@ -164,7 +164,6 @@ const labels = {
   createCopy: ["Save as new event", "Als neuen Termin speichern"],
   yes: ["Yes", "Ja"],
   no: ["No", "Nein"],
-  fix: ["Check the highlighted field.", "Prüfe das markierte Feld."],
   invalidName: ["Enter a name of 1–120 characters.", "Gib einen Namen mit 1–120 Zeichen ein."],
   invalidYear: [
     "Enter a whole year from 1 to 9999 or leave it blank.",
