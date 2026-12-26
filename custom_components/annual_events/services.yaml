@@ -25,6 +25,10 @@ create_event:
       selector: { boolean: {} }
     expose_entity:
       selector: { boolean: {} }
+    share_with_assist:
+      selector: { boolean: {} }
+    expose_year:
+      selector: { boolean: {} }
     proactive_mode:
       selector:
         select:
@@ -38,6 +42,7 @@ update_event:
     event_id:
       required: true
       selector: { text: {} }
+    expected_updated_at: { selector: { text: {} } }
     name: { selector: { text: {} } }
     month: { selector: { number: { min: 1, max: 12, step: 1, mode: box } } }
     day: { selector: { number: { min: 1, max: 31, step: 1, mode: box } } }
@@ -49,6 +54,8 @@ update_event:
     important: { selector: { boolean: {} } }
     enabled: { selector: { boolean: {} } }
     expose_entity: { selector: { boolean: {} } }
+    share_with_assist: { selector: { boolean: {} } }
+    expose_year: { selector: { boolean: {} } }
     proactive_mode:
       selector:
         select:
@@ -62,6 +69,7 @@ delete_event:
     event_id:
       required: true
       selector: { text: {} }
+    expected_updated_at: { selector: { text: {} } }
 search:
   fields:
     query: { required: true, selector: { text: {} } }
