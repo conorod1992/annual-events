@@ -28,6 +28,7 @@ def prepare_import(
     """Validate the entire backup before considering a single write."""
     if (
         data.get("domain") != DOMAIN
+        or not isinstance(data.get("version"), int)
         or isinstance(data.get("version"), bool)
         or data.get("version") != EXPORT_VERSION
         or not isinstance(data.get("events"), list)

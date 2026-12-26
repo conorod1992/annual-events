@@ -74,6 +74,8 @@ class AnnualEventsCalendar(CalendarEntity):
         self, hass: HomeAssistant, start_date: datetime, end_date: datetime
     ) -> list[CalendarEvent]:
         """Return expanded events using the calendar API's end-exclusive range."""
+        if end_date <= start_date:
+            return []
         start = start_date.date()
         end = end_date.date()
         if end_date.time() == datetime.min.time():

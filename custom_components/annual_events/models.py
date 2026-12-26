@@ -81,6 +81,17 @@ def _clean_aliases(value: Any) -> tuple[str, ...]:
     return tuple(result)
 
 
+def integer_input(value: Any) -> int:
+    """Parse decimal action and options fields without bool or float coercion."""
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        digits = value.strip()
+        if digits.isascii() and digits.isdecimal():
+            return int(digits)
+    raise ValueError("expected integer")
+
+
 def _clean_advance_days(value: Any) -> tuple[int, ...]:
     """Validate and normalize persisted per-event advance offsets."""
     if value is None:

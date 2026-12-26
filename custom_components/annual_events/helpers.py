@@ -20,7 +20,13 @@ from .const import (
     MAX_ADVANCE_NOTICE_DAYS,
 )
 from .manager import AnnualEventsManager
-from .models import AnnualEvent, EventNotFoundError, EventOccurrence, EventValidationError
+from .models import (
+    AnnualEvent,
+    EventNotFoundError,
+    EventOccurrence,
+    EventValidationError,
+    integer_input,
+)
 
 
 def get_entry(hass: HomeAssistant) -> ConfigEntry[AnnualEventsManager]:
@@ -68,24 +74,17 @@ def normalize_advance_notice_days(value: Any) -> tuple[int, ...]:
     elif isinstance(value, str):
         if not value.strip():
             return ()
-        raw = [part.strip() for part in value.split(",") if part.strip()]
+        raw = value.split(",")
     elif isinstance(value, (list, tuple)):
         raw = list(value)
     else:
         raise ValueError("advance notice days must be a number or list")
     days: set[int] = set()
     for item in raw:
-        if isinstance(item, bool):
-            raise ValueError("advance notice days must be integers")
-        if isinstance(item, int):
-            day = item
-        elif isinstance(item, str):
-            try:
-                day = int(item.strip())
-            except ValueError as err:
-                raise ValueError("advance notice days must be integers") from err
-        else:
-            raise ValueError("advance notice days must be integers")
+        try:
+            day = integer_input(item)
+        except ValueError as err:
+            raise ValueError("advance notice days must be integers") from err
         if not 1 <= day <= MAX_ADVANCE_NOTICE_DAYS:
             raise ValueError(f"advance notice days must be from 1 to {MAX_ADVANCE_NOTICE_DAYS}")
         days.add(day)

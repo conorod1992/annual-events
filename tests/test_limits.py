@@ -183,3 +183,16 @@ def test_serialized_arrays_are_independent_and_large_invalid_days_are_rejected()
     assert event.aliases == ("Mam",) and event.proactive_advance_days == (7,)
     with pytest.raises(EventValidationError):
         AnnualEvent.create(event_data(day=10**100))
+
+
+async def test_empty_and_reversed_calendar_ranges(hass):
+    _, manager = await attach_collection(hass, [AnnualEvent.create(event_data()).to_dict()])
+    calendar = AnnualEventsCalendar(hass, manager)
+    noon = datetime(2026, 8, 7, 12, tzinfo=UTC)
+    for start, end in (
+        (noon, noon),
+        (noon, noon - timedelta(hours=1)),
+        (noon, datetime.min.replace(tzinfo=UTC)),
+    ):
+        assert await calendar.async_get_events(hass, start, end) == []
+    assert len(await calendar.async_get_events(hass, noon, noon + timedelta(hours=1))) == 1

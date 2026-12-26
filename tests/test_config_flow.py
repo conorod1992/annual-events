@@ -98,3 +98,16 @@ async def test_options_whole_days(hass, days):
         with pytest.raises(InvalidData):
             await flow.async_configure(form["flow_id"], {"upcoming_days": days})
     assert entry.options == {}
+
+
+@pytest.mark.parametrize("invalid", ["7,,2", "7,", ",", "1_2", "1.5", "+2", "0", "367"])
+async def test_offsets_round_trip_after_validation(hass, invalid):
+    entry = MockConfigEntry(domain=DOMAIN, data={}, options={})
+    entry.add_to_hass(hass)
+    flow = hass.config_entries.options
+    form = await flow.async_init(entry.entry_id)
+    again = await flow.async_configure(form["flow_id"], {"advance_notice_days": invalid})
+    assert again["errors"]["advance_notice_days"] == "invalid_advance_notice_days"
+    saved = await flow.async_configure(form["flow_id"], {"advance_notice_days": ""})
+    assert saved["type"] is FlowResultType.CREATE_ENTRY
+    assert entry.options["advance_notice_days"] == []

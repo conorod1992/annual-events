@@ -113,6 +113,7 @@ class AnnualEventsStorage:
         if (
             not isinstance(data, dict)
             or not isinstance(data.get("events"), list)
+            or not isinstance(data.get("schema_version", STORAGE_VERSION), int)
             or isinstance(data.get("schema_version"), bool)
             or data.get("schema_version", STORAGE_VERSION) != STORAGE_VERSION
         ):
