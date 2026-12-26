@@ -233,3 +233,37 @@ async def test_retry_after_outbox_ack_or_checkpoint_failure(hass, freezer, faile
         assert not c.status["retry_pending"]
     finally:
         c.async_stop()
+
+
+async def test_retry_late_edit_after_midnight_when_day_already_completed(hass, freezer):
+    """The retry must not lose new work just because the date already has a checkpoint."""
+    await hass.config.async_set_time_zone("UTC")
+    freezer.move_to("2026-08-10 23:59:30+00:00")
+    entry, manager = await prepare(hass, [event("Late addition")])
+
+    class FirstWriteFails(Delivery):
+        async def async_save(self, state):
+            if self.saves == 0:
+                self.saves += 1
+                raise StorageWriteError("Temporary storage problem")
+            await super().async_save(state)
+
+    storage = FirstWriteFails(DeliveryState({}, date(2026, 8, 10)))
+    received = observe(hass)
+    coordinator = ProactiveEventCoordinator(hass, entry, manager, storage)
+    await coordinator.async_start()
+    try:
+        assert not received and not storage.state.pending
+        assert coordinator.status["retry_pending"]
+        pending = coordinator.status["pending_count"]
+        retry = datetime.fromisoformat("2026-08-11T00:00:35+00:00")
+        freezer.move_to(retry)
+        async_fire_time_changed(hass, retry)
+        await hass.async_block_till_done()
+        assert [row["scheduled_for"] for row in received] == ["2026-08-10"]
+        assert received[0]["days_remaining"] == -1 and received[0]["is_catch_up"]
+        assert pending == 1 and not coordinator.status["pending_count"]
+        assert not coordinator.status["retry_pending"]
+        assert len(storage.state.deliveries) == 1 and not storage.state.pending
+    finally:
+        coordinator.async_stop()

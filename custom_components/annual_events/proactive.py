@@ -599,13 +599,12 @@ class ProactiveEventCoordinator:
                 payload["advance_days"] = offset
             pending[key] = {"delivered_on": scheduled.isoformat(), "payload": payload}
         if pending:
+            # A late edit can be due on a day already checkpointed. If saving
+            # the outbox fails just before midnight, a rescan of the next day
+            # cannot reconstruct that work. Retry the save before any dispatch.
             self._state.pending.update(pending)
-            try:
-                await self._async_save_state()
-            except BaseException:
-                for key in pending:
-                    self._state.pending.pop(key, None)
-                raise
+            self._dirty = True
+            await self._async_save_state()
             await self._async_flush_pending()
         await self._async_mark_reconciled(scheduled)
 
