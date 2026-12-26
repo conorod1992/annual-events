@@ -30,6 +30,7 @@ from .models import (
     EventValidationError,
     category_key,
 )
+from .transfer import export_events, prepare_import
 
 if TYPE_CHECKING:
     from .proactive import ProactiveEventCoordinator
@@ -179,6 +180,61 @@ class AnnualEventsManager:
             await self._commit(candidate)
         return old
 
+    def export(self) -> dict[str, Any]:
+        """Do not present a partial collection as a complete backup."""
+        self._ensure_storage_writable()
+        return export_events(self.async_list_events())
+
+    async def async_import(
+        self, data: dict[str, Any], *, replace: bool, preview: bool, revision: str | None
+    ) -> dict[str, Any]:
+        """Validate one snapshot, then commit all changes or none."""
+        async with self._lock:
+            self._ensure_storage_writable(revision)
+            if not preview and revision is None:
+                raise EventValidationError("Preview the import before applying it.")
+            candidate, result = prepare_import(data, self._events, replace=replace)
+            if not preview and (result["added"] or result["updated"]):
+                await self._commit(candidate)
+            return {**result, "revision": self.revision, "preview": preview}
+
+    async def async_bulk_update(
+        self, event_ids: list[str], changes: dict[str, bool], revision: str
+    ) -> int:
+        """One verified write and one invalidation for the selected records."""
+        async with self._lock:
+            self._ensure_storage_writable(revision)
+            if (
+                not changes
+                or not event_ids
+                or set(changes) - {"enabled", "important", "share_with_assist", "expose_entity"}
+            ):
+                raise EventValidationError("Choose events and a supported change.")
+            candidate = self._events.copy()
+            changed = 0
+            for event_id in set(event_ids):
+                current = self.async_get_event(event_id)
+                if any(getattr(current, key) is not value for key, value in changes.items()):
+                    candidate[event_id] = current.updated(changes)
+                    changed += 1
+            if changed:
+                await self._commit(candidate)
+            return changed
+
+    async def async_erase(self, revision: str) -> bool:
+        """Clear records before history so a partial failure cannot replay them."""
+        async with self._lock:
+            self._ensure_storage_writable(revision)
+            await self._commit({})
+            if self.coordinator:
+                try:
+                    await self.coordinator.async_clear_history()
+                except Exception:
+                    # The verified collection change cannot be rolled back.
+                    _LOGGER.error("Annual Events records were erased but history was not cleared")
+                    return False
+            return True
+
     def async_get_event(self, event_id: str) -> AnnualEvent:
         """Return one immutable event."""
         event = self._events.get(event_id)
@@ -204,10 +260,11 @@ class AnnualEventsManager:
         assist_only: bool = False,
     ) -> list[AnnualEvent]:
         """Search records after applying collection filters."""
+        key = category_key(category)
         events = [
             event
             for event in self._events.values()
-            if (category is None or category_key(event.category) == category_key(category))
+            if (category is None or category_key(event.category) == key)
             and (not assist_only or (event.enabled and event.share_with_assist))
             and (enabled is None or event.enabled is enabled)
             and (important is None or event.important is important)
@@ -257,11 +314,12 @@ class AnnualEventsManager:
         self._select_cache(today, policy)
         if category is None and important_only in self._next_by_importance:
             return self._next_by_importance[important_only]
+        key = category_key(category)
         candidates = (
             self.next_for_event(event, today, policy)
             for event in self._events.values()
             if event.enabled
-            and (category is None or category_key(event.category) == category_key(category))
+            and (category is None or category_key(event.category) == key)
             and (not important_only or event.important)
         )
         result = min(candidates, key=occurrence_sort_key, default=None)
@@ -301,10 +359,11 @@ class AnnualEventsManager:
         enabled_only: bool = True,
     ) -> list[EventOccurrence]:
         """Expand filtered annual records into concrete occurrences."""
+        key = category_key(category)
         selected = [
             event
             for event in self._events.values()
-            if (category is None or category_key(event.category) == category_key(category))
+            if (category is None or category_key(event.category) == key)
             and (not important_only or event.important)
             and (not enabled_only or event.enabled)
             and (not assist_only or (event.enabled and event.share_with_assist))
