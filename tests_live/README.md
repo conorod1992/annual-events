@@ -30,10 +30,10 @@ Pick a single browser for a faster development cycle. System dependency installa
 | `python -m tests_live.run` | Start after the daily trigger. A real automation hears the event once. Open and submit Configure over HTTP, verify calendar and sensor state, call all three Assist tools with minimal input, reload and unload. |
 | `--storage` | Use real files and inject two failed write paths. Overlap a paused write and a config-entry reload. Check the atomic replacement, private permissions and missing or restored delivery ledger. |
 | `--corrupt` | Start twice with a deliberately broken collection. Verify quarantine and refuse to create a writable empty replacement. |
-| `--engine` | Run the standard Core checks and open the actual sidebar panel. Check search, keyboard navigation, error focus, busy states, two clients, sharing, stale edits and deletes, backup preview, typed erase and restore, paging, mobile layouts, date formats and light and dark themes. |
-| `tests_live/timing.py` | Delay selected responses or simulate a failed list refresh in the test page. Exercise reconnect and verify that Retry never resubmits a successful write. |
+| `--engine` | Run the standard Core checks and open the actual sidebar panel. Check search, keyboard navigation, error focus, failed saves, two clients, sharing, stale edits and deletes, backup preview, typed erase and restore, paging, mobile layouts, date formats and light and dark themes. |
+| `tests_live/timing.py` | Delay selected responses or simulate a failed list refresh in the test page. Exercise reconnect and a simulated local-date rollover with an open draft. Verify that Retry never resubmits a successful write. |
 
-Some error messages are intentional in the storage and quarantine runs. A passing run exits with status zero and logs `Passed live checks`. A failing browser run also attempts to save a screenshot. Logs and screenshots are local. CI runs all three engines independently on pull requests.
+Errors from the simulated editor write, storage failures and quarantine are intentional. A passing run exits with status zero and logs `Passed live checks`. A failing browser run also attempts to save a screenshot. Logs and screenshots are local. CI runs all three engines independently on pull requests.
 
 The browser checks use headless desktop engines at multiple widths. These tests do not exercise physical phones, screen readers, external notification delivery or a cloud model.
 

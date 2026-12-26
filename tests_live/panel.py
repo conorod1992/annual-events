@@ -3,12 +3,14 @@
 import json
 import logging
 import time
+from unittest.mock import patch
 
 from homeassistant.auth.const import GROUP_ID_READ_ONLY
+from homeassistant.util.file import WriteError
 from playwright.async_api import async_playwright, expect
 
 from .interaction import contrast_and_dates, keyboard_and_conflicts, paging
-from .timing import timing_checks
+from .timing import rollover, timing_checks
 
 _LOGGER = logging.getLogger("annual_events.tests")
 
@@ -110,6 +112,18 @@ async def add_and_validate(page, panel, entry):
     await panel.locator("#alias-add").click()
     await panel.locator("[name=aliases]").first.fill("Time, together")
     await panel.locator("[name=notes]").fill("A note\nAnother line")
+
+    async def fail_write(*args, **kwargs):
+        raise WriteError("simulated failure from the editor")
+
+    # The real Store logs this error and normally returns successfully.
+    with patch.object(entry.runtime_data._storage._store, "_async_write_data", fail_write):
+        await panel.locator("#save").click()
+        await expect(panel.locator("#form-error")).to_contain_text("could not verify")
+        await expect(name).to_have_value("LongWord" * 15)
+        await expect(panel.locator("[name=notes]")).to_have_value("A note\nAnother line")
+        assert len(entry.runtime_data.async_list_events()) == 5
+    await expect(panel.locator("#save")).to_be_enabled()
     await panel.locator("#save").click()
     await expect(panel.locator("#modal")).to_have_count(0)
     await expect(panel.locator(".event")).to_have_count(6)
@@ -127,8 +141,9 @@ async def add_and_validate(page, panel, entry):
 
 async def layout(page, panel):
     await panel.locator("#filters").click()
-    for width in (320, 375, 390, 768, 920, 1280):
-        await page.set_viewport_size({"width": width, "height": 812})
+    for width in (320, 375, 390, 640, 768, 920, 1280):
+        # 640 x 480 CSS pixels also covers a 1280 x 960 viewport at double zoom.
+        await page.set_viewport_size({"width": width, "height": 480 if width == 640 else 812})
         await page.evaluate(
             "new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))"
         )
@@ -327,6 +342,7 @@ async def browser_tests(hass, entry, base, access, refresh, output, engine):
             await keyboard_and_conflicts(page, panel, entry)
             await backup_and_bulk(page, panel, entry)
             await timing_checks(page, panel, entry)
+            await rollover(hass, panel)
             await check_reader(hass, browser, base, data, route, output, engine, errors)
             await erase_and_restore(page, panel, entry)
             await paging(page, panel, entry)

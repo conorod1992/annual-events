@@ -1,6 +1,13 @@
 """Exercise late and failed reads around real writes in our disposable HA instance."""
 
+from datetime import UTC, datetime, timedelta
+from unittest.mock import patch
+
+from homeassistant.helpers.dispatcher import async_dispatcher_send
 from playwright.async_api import expect
+
+from custom_components.annual_events import websocket_api
+from custom_components.annual_events.const import SIGNAL_STATUS
 
 # Pause responses after Core handled a real request. Never delay other integrations.
 DELAY = """
@@ -127,3 +134,29 @@ async def timing_checks(page, panel, entry):
         await expect(panel.locator("#add")).to_be_enabled()
     finally:
         await page.evaluate("lab.restore()")
+
+
+async def rollover(hass, panel):
+    """Shift the read API's local date without changing the host or browser clock."""
+    tomorrow = datetime.now(UTC).date() + timedelta(days=1)
+    today = panel.locator(".overview-card").first
+    alex = panel.locator(".event").filter(has_text="Alex")
+    river = panel.locator(".event").filter(has_text="River")
+    await expect(today).to_contain_text("Alex")
+    await expect(alex).to_contain_text("Today")
+    await panel.locator("#add").click()
+    draft = panel.locator("[name=name]")
+    await draft.fill("A draft across midnight")
+    with patch.object(websocket_api, "local_today", return_value=tomorrow):
+        async_dispatcher_send(hass, SIGNAL_STATUS)
+        await expect(today).to_contain_text("River")
+        await expect(river).to_contain_text("Today")
+        await expect(alex).not_to_contain_text("Today")
+        await expect(draft).to_be_focused()
+        await expect(draft).to_have_value("A draft across midnight")
+    async_dispatcher_send(hass, SIGNAL_STATUS)
+    await expect(today).to_contain_text("Alex")
+    await expect(alex).to_contain_text("Today")
+    panel.page.once("dialog", lambda d: d.accept())
+    await panel.locator("#cancel").click()
+    await expect(panel.locator("#modal")).to_have_count(0)
