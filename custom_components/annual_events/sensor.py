@@ -66,7 +66,7 @@ async def async_setup_entry(
             ):
                 continue
             event_id = registry_entry.unique_id.removeprefix("event_")
-            if event_id not in existing_ids:
+            if not manager.incomplete and event_id not in existing_ids:
                 registry.async_remove(registry_entry.entity_id)
 
         new_entities: list[AnnualEventSensor] = []
@@ -119,6 +119,7 @@ async def async_setup_entry(
 class AnnualEventsBaseSensor(SensorEntity):
     """Common in-memory sensor behaviour."""
 
+    _attr_should_poll = False
     _attr_has_entity_name = True
 
     def __init__(self, hass: HomeAssistant, manager: AnnualEventsManager) -> None:
@@ -146,19 +147,14 @@ class NextAnnualEventSensor(AnnualEventsBaseSensor):
         self._attr_translation_key = self._attr_unique_id
 
     def _value(self) -> tuple[AnnualEvent, EventOccurrence] | None:
-        candidates = [
-            (event, self._next(event))
-            for event in self._manager.async_list_events()
-            if event.enabled and (not self._important_only or event.important)
-        ]
-        return (
-            min(
-                candidates,
-                key=lambda pair: (pair[1].occurrence_date, pair[0].name.casefold(), pair[0].id),
-            )
-            if candidates
-            else None
+        occurrence = self._manager.async_get_next(
+            local_today(),
+            policy=get_policy(self._hass_ref),
+            important_only=self._important_only,
         )
+        if occurrence is None:
+            return None
+        return self._manager.async_get_event(occurrence.event_id), occurrence
 
     @property
     def native_value(self) -> date | None:
@@ -209,7 +205,8 @@ class NextAnnualEventNameSensor(AnnualEventsBaseSensor):
     def native_value(self) -> str | None:
         """Return the next event name."""
         value = self._value()
-        return value.name if value else None
+        # Pre-1.3 action records could exceed the HA state limit.
+        return value.name[:255] if value else None
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
@@ -245,13 +242,9 @@ class UpcomingAnnualEventsSensor(AnnualEventsBaseSensor):
 
     @property
     def native_value(self) -> int:
-        """Return the bounded occurrence count."""
+        """Return the exact count without the API's response limit."""
         days = self._entry.options.get(CONF_UPCOMING_DAYS, DEFAULT_UPCOMING_DAYS)
-        return len(
-            self._manager.async_get_upcoming(
-                local_today(), days=days, policy=get_policy(self._hass_ref), limit=5000
-            )
-        )
+        return self._manager.count_upcoming(local_today(), days, get_policy(self._hass_ref))
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
@@ -294,9 +287,8 @@ class AnnualEventSensor(AnnualEventsBaseSensor):
             "category": event.category,
             "month": event.month,
             "day": event.day,
-            "original_year": event.year,
+            **({"original_year": event.year} if event.expose_year else {}),
             "days_until": (occurrence.occurrence_date - local_today()).days,
             "occurrence_number": occurrence.occurrence_number,
             "important": event.important,
-            "notes": event.notes,
         }

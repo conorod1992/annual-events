@@ -1,4 +1,5 @@
 .venv/
+.venv-live/
 local_stubs/
 __pycache__/
 *.py[cod]
@@ -9,3 +10,6 @@ __pycache__/
 htmlcov/
 coverage.xml
 .storage/
+build/
+*.egg-info/
+test-results/

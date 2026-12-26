@@ -1,5 +1,19 @@
 {
   "title": "Annual Events",
+  "issues": {
+    "collection_integrity": {
+      "title": "Annual Events data needs attention",
+      "description": "The stored collection is incomplete or could not be verified. Editing and reminder delivery are paused. Check the logs and backups. Preserve the current files, restore the collection with Home Assistant stopped, then reload the integration."
+    },
+    "reminder_storage": {
+      "title": "Annual Events reminder history needs attention",
+      "description": "The last reminder check could not finish safely. Check disk space and the logs. Annual Events will retry. If history is damaged, restore a backup before reloading."
+    },
+    "invalid_history": {
+      "title": "Annual Events found invalid reminder history",
+      "description": "Valid reminders have been retained. Invalid entries were isolated. Some reminders may repeat. Check your backups and logs before dismissing this notice."
+    }
+  },
   "config": {
     "step": {
       "user": {
@@ -12,6 +26,10 @@
     }
   },
   "options": {
+    "error": {
+      "invalid_advance_notice_days": "Enter comma-separated whole days from 1 to 366, or leave this blank.",
+      "invalid_upcoming_days": "Enter a whole number from 1 to 3660."
+    },
     "step": {
       "init": {
         "title": "Annual Events options",
@@ -21,20 +39,36 @@
           "show_panel": "Show Annual Events in the sidebar",
           "advance_notice_days": "Advance notice days",
           "trigger_time": "Daily occurrence check time",
-          "emit_day_of": "Also emit on the event day"
+          "emit_day_of": "Also emit on the event day",
+          "expired_reminders": "Expired reminders after downtime"
         },
         "data_description": {
           "leap_day_policy": "How 29 February events are observed in non-leap years.",
           "upcoming_days": "Inclusive horizon used by the upcoming count sensor.",
           "show_panel": "Hiding the sidebar page does not disable your events, entities, actions, or occurrence events.",
-          "advance_notice_days": "Comma-separated local calendar day offsets, for example 30, 7, 1.",
+          "advance_notice_days": "Enter whole days from 1 to 366, for example 30, 7, 1. Leave blank for no advance notices.",
           "trigger_time": "Local Home Assistant time used for the daily occurrence check.",
-          "emit_day_of": "Emit an occurrence event again on the event date."
+          "emit_day_of": "Emit an occurrence event again on the event date.",
+          "expired_reminders": "Choose how to handle past dates and advance notices that reach the event day. Summary fires a separate count event."
         }
       }
     }
   },
   "selector": {
+    "proactive_mode": {
+      "options": {
+        "default": "Use integration defaults",
+        "custom": "Custom schedule",
+        "off": "Off"
+      }
+    },
+    "expired_reminders": {
+      "options": {
+        "replay": "Replay individually",
+        "skip": "Skip expired notices",
+        "summary": "Send a count for each missed check"
+      }
+    },
     "leap_day_policy": {
       "options": {
         "feb_28": "Observe on 28 February",
@@ -57,17 +91,19 @@
       "name": "Create event",
       "description": "Creates a local annual event and optionally returns the new record.",
       "fields": {
-        "name": { "name": "Name", "description": "Required display name." },
+        "name": { "name": "Name", "description": "Required display name of up to 120 characters." },
         "month": { "name": "Month", "description": "Calendar month from 1 to 12." },
         "day": { "name": "Day", "description": "Valid day in the selected month." },
         "year": { "name": "Original year", "description": "Optional birth, wedding, or starting year. The original date is occurrence zero." },
         "category": { "name": "Category", "description": "A built-in or custom category." },
         "aliases": { "name": "Aliases", "description": "Alternative names used by search and voice." },
         "icon": { "name": "Icon", "description": "Optional Material Design icon." },
-        "notes": { "name": "Notes", "description": "Optional private notes stored locally." },
+        "notes": { "name": "Notes", "description": "Local notes visible to administrators and included in backups." },
         "important": { "name": "Important", "description": "Marks the event as important." },
         "enabled": { "name": "Enabled", "description": "Includes the event in active queries and entities." },
         "expose_entity": { "name": "Expose individual sensor", "description": "Creates a stable sensor for this event while it is enabled." },
+        "share_with_assist": { "name": "Share with Assist", "description": "Allow Assist to find this enabled event by name or alias and return its dates and occurrence numbers. Your configured provider may process the result." },
+        "expose_year": { "name": "Include original year on individual sensor", "description": "Include the original year in the sensor attributes. The occurrence number can also indicate the year." },
         "proactive_mode": { "name": "Proactive events", "description": "Use the integration defaults, custom settings for this event, or turn proactive events off." },
         "proactive_advance_days": { "name": "Custom advance days", "description": "Whole-number day offsets used when proactive events are set to custom." },
         "proactive_day_of": { "name": "Custom day-of event", "description": "When using custom proactive settings, also emit on the event day." }
@@ -77,18 +113,21 @@
       "name": "Update event",
       "description": "Updates explicit fields on one exact event ID and optionally returns the record.",
       "fields": {
+        "expected_updated_at": { "name": "Expected revision", "description": "Require that the event still has this updated_at timestamp." },
         "event_id": { "name": "Event ID", "description": "Exact stable ID of the event to update." },
-        "name": { "name": "Name", "description": "New display name." },
+        "name": { "name": "Name", "description": "New display name of up to 120 characters." },
         "month": { "name": "Month", "description": "New calendar month from 1 to 12." },
         "day": { "name": "Day", "description": "New valid day in the selected month." },
         "year": { "name": "Original year", "description": "Original year, or null when unknown." },
         "category": { "name": "Category", "description": "A built-in or custom category." },
         "aliases": { "name": "Aliases", "description": "Replacement list of alternative names." },
         "icon": { "name": "Icon", "description": "Material Design icon, or null to clear it." },
-        "notes": { "name": "Notes", "description": "Private notes, or null to clear them." },
+        "notes": { "name": "Notes", "description": "Administrator notes, or null to clear them." },
         "important": { "name": "Important", "description": "Whether the event is important." },
         "enabled": { "name": "Enabled", "description": "Whether the event participates in active results." },
         "expose_entity": { "name": "Expose individual sensor", "description": "Whether an enabled event has its own sensor." },
+        "share_with_assist": { "name": "Share with Assist", "description": "Allow Assist to find this enabled event by name or alias and return its dates and occurrence numbers. Your configured provider may process the result." },
+        "expose_year": { "name": "Include original year on individual sensor", "description": "Include the original year in the sensor attributes. The occurrence number can also indicate the year." },
         "proactive_mode": { "name": "Proactive events", "description": "Use the integration defaults, custom settings for this event, or turn proactive events off." },
         "proactive_advance_days": { "name": "Custom advance days", "description": "Whole-number day offsets used when proactive events are set to custom." },
         "proactive_day_of": { "name": "Custom day-of event", "description": "When using custom proactive settings, also emit on the event day." }
@@ -98,15 +137,16 @@
       "name": "Delete event",
       "description": "Permanently deletes one exact annual event ID.",
       "fields": {
+        "expected_updated_at": { "name": "Expected revision", "description": "Require that the event still has this updated_at timestamp." },
         "event_id": { "name": "Event ID", "description": "Exact stable ID of the event to delete." }
       }
     },
     "search": {
       "name": "Search annual events",
-      "description": "Returns deterministically ranked annual event records as structured response data.",
+      "description": "Returns ranked event summaries. Only administrators and local automations can query disabled records.",
       "fields": {
-        "query": { "name": "Query", "description": "Name, alias, category, or notes text to find." },
-        "category": { "name": "Category", "description": "Optional exact category filter." },
+        "query": { "name": "Query", "description": "Name or category. Administrators and automations can also match aliases." },
+        "category": { "name": "Category", "description": "Filter by category. Case, spaces and underscores are normalized." },
         "enabled": { "name": "Enabled state", "description": "Optional enabled or disabled filter." },
         "limit": { "name": "Result limit", "description": "Maximum number of matches from 1 to 100." }
       }
@@ -117,7 +157,7 @@
       "fields": {
         "days": { "name": "Days", "description": "Inclusive local-calendar horizon from 0 to 3660 days." },
         "limit": { "name": "Result limit", "description": "Maximum number of occurrences from 1 to 100." },
-        "category": { "name": "Category", "description": "Optional exact category filter." },
+        "category": { "name": "Category", "description": "Filter by category. Case, spaces and underscores are normalized." },
         "important_only": { "name": "Important only", "description": "Returns only important events when enabled." }
       }
     },
@@ -128,7 +168,7 @@
         "start": { "name": "Start date", "description": "Inclusive start date." },
         "end": { "name": "End date", "description": "Inclusive end date." },
         "limit": { "name": "Result limit", "description": "Maximum number of occurrences from 1 to 5000." },
-        "category": { "name": "Category", "description": "Optional exact category filter." },
+        "category": { "name": "Category", "description": "Filter by category. Case, spaces and underscores are normalized." },
         "important_only": { "name": "Important only", "description": "Returns only important events when enabled." }
       }
     },
@@ -136,7 +176,7 @@
       "name": "Get next annual event",
       "description": "Returns the next enabled occurrence as structured response data.",
       "fields": {
-        "category": { "name": "Category", "description": "Optional exact category filter." },
+        "category": { "name": "Category", "description": "Filter by category. Case, spaces and underscores are normalized." },
         "important_only": { "name": "Important only", "description": "Returns only important events when enabled." }
       }
     },
@@ -145,7 +185,7 @@
       "description": "Returns enabled occurrences on one local calendar date.",
       "fields": {
         "date": { "name": "Date", "description": "Local calendar date to query." },
-        "category": { "name": "Category", "description": "Optional exact category filter." },
+        "category": { "name": "Category", "description": "Filter by category. Case, spaces and underscores are normalized." },
         "important_only": { "name": "Important only", "description": "Returns only important events when enabled." }
       }
     }

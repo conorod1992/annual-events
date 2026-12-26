@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from collections.abc import Iterable, Iterator
 from datetime import date, timedelta
 from enum import StrEnum
 
@@ -63,37 +64,52 @@ def days_until(event: AnnualEvent, today: date, policy: LeapDayPolicy) -> int:
     return (next_occurrence(event, today, policy).occurrence_date - today).days
 
 
-def occurrences_between(
-    events: list[AnnualEvent] | tuple[AnnualEvent, ...],
+def occurrence_sort_key(item: EventOccurrence) -> tuple[date, str, str]:
+    """The first upcoming event and every next-event consumer must agree."""
+    return item.occurrence_date, normalize_text(item.name), item.event_id
+
+
+def iter_occurrences(
+    events: Iterable[AnnualEvent],
     start: date,
     end: date,
     policy: LeapDayPolicy,
-) -> list[EventOccurrence]:
-    """Expand enabled records into inclusive concrete occurrences."""
+    *,
+    enabled_only: bool = True,
+) -> Iterator[EventOccurrence]:
+    """Expand dates without an API page limit or an intermediate result list."""
     if end < start:
         raise EventValidationError("end date must not be before start date")
-    result: list[EventOccurrence] = []
     for event in events:
-        if not event.enabled:
+        if enabled_only and not event.enabled:
             continue
         for year in range(start.year, end.year + 1):
             if event.year is not None and year < event.year:
                 continue
             concrete = occurrence_date(event, year, policy)
             if concrete is not None and start <= concrete <= end:
-                result.append(
-                    EventOccurrence(
-                        event_id=event.id,
-                        name=event.name,
-                        category=event.category,
-                        occurrence_date=concrete,
-                        occurrence_number=occurrence_number(event, concrete),
-                        important=event.important,
-                    )
+                yield EventOccurrence(
+                    event_id=event.id,
+                    name=event.name,
+                    category=event.category,
+                    occurrence_date=concrete,
+                    occurrence_number=occurrence_number(event, concrete),
+                    important=event.important,
                 )
+
+
+def occurrences_between(
+    events: Iterable[AnnualEvent],
+    start: date,
+    end: date,
+    policy: LeapDayPolicy,
+    *,
+    enabled_only: bool = True,
+) -> list[EventOccurrence]:
+    """Return all concrete occurrences, including the end date."""
     return sorted(
-        result,
-        key=lambda item: (item.occurrence_date, normalize_text(item.name), item.event_id),
+        iter_occurrences(events, start, end, policy, enabled_only=enabled_only),
+        key=occurrence_sort_key,
     )
 
 
@@ -109,7 +125,7 @@ def upcoming_occurrences(
     return occurrences_between(events, today, today + timedelta(days=days), policy)
 
 
-_NON_WORD = re.compile(r"[^\w]+", re.UNICODE)
+_NON_WORD = re.compile(r"[\W_]+", re.UNICODE)
 
 
 def normalize_text(value: str) -> str:
@@ -118,15 +134,15 @@ def normalize_text(value: str) -> str:
     return " ".join(_NON_WORD.sub(" ", value).split())
 
 
-def search_rank(event: AnnualEvent, query: str) -> tuple[int, str, str] | None:
-    """Return a deterministic search rank, or None when unmatched."""
-    needle = normalize_text(query)
+def _search_rank(
+    event: AnnualEvent, needle: str, *, include_notes: bool, include_aliases: bool
+) -> tuple[int, str, str] | None:
+    """Rank previously normalized input without consulting hidden fields."""
     if not needle:
         return (0, normalize_text(event.name), event.id)
     name = normalize_text(event.name)
-    aliases = [normalize_text(alias) for alias in event.aliases]
+    aliases = [normalize_text(alias) for alias in event.aliases] if include_aliases else []
     category = normalize_text(event.category or "")
-    notes = normalize_text(event.notes or "")
     if name == needle:
         score = 0
     elif needle in aliases:
@@ -141,15 +157,33 @@ def search_rank(event: AnnualEvent, query: str) -> tuple[int, str, str] | None:
         score = 5
     elif needle in category:
         score = 6
-    elif needle in notes:
+    elif include_notes and needle in normalize_text(event.notes or ""):
         score = 7
     else:
         return None
     return (score, name, event.id)
 
 
-def search_events(events: list[AnnualEvent], query: str, limit: int) -> list[AnnualEvent]:
+def search_events(
+    events: list[AnnualEvent],
+    query: str,
+    limit: int,
+    *,
+    include_notes: bool = True,
+    include_aliases: bool = True,
+    rank: bool = True,
+) -> list[AnnualEvent]:
     """Search records with exact, alias, prefix and substring ranking."""
-    ranked = [(rank, event) for event in events if (rank := search_rank(event, query))]
-    ranked.sort(key=lambda item: item[0])
+    needle = normalize_text(query)
+    ranked = [
+        (score, event)
+        for event in events
+        if (
+            score := _search_rank(
+                event, needle, include_notes=include_notes, include_aliases=include_aliases
+            )
+        )
+    ]
+    if rank:
+        ranked.sort(key=lambda item: item[0])
     return [event for _, event in ranked[:limit]]

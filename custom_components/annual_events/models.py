@@ -4,13 +4,15 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping
-from dataclasses import asdict, dataclass, replace
-from datetime import UTC, date, datetime
+from dataclasses import dataclass, fields, replace
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
 
 from .const import (
+    BUILT_IN_CATEGORIES,
     MAX_ADVANCE_NOTICE_DAYS,
+    MAX_NAME_LENGTH,
     PROACTIVE_MODE_DEFAULT,
     PROACTIVE_MODES,
 )
@@ -49,6 +51,19 @@ def _clean_text(value: Any, field: str, *, required: bool = False) -> str | None
     return result or None
 
 
+def category_key(value: str | None) -> str:
+    """Compare labels consistently across the panel, actions and tools."""
+    return " ".join((value or "").casefold().replace("_", " ").split())
+
+
+def _clean_notes(value: Any) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise EventValidationError("notes must be a string")
+    return value.strip() or None
+
+
 def _clean_aliases(value: Any) -> tuple[str, ...]:
     if value is None:
         return ()
@@ -64,6 +79,17 @@ def _clean_aliases(value: Any) -> tuple[str, ...]:
             seen.add(key)
             result.append(alias)
     return tuple(result)
+
+
+def integer_input(value: Any) -> int:
+    """Parse decimal action and options fields without bool or float coercion."""
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        digits = value.strip()
+        if digits.isascii() and digits.isdecimal():
+            return int(digits)
+    raise ValueError("expected integer")
 
 
 def _clean_advance_days(value: Any) -> tuple[int, ...]:
@@ -96,7 +122,7 @@ def _validate_components(month: Any, day: Any, year: Any) -> tuple[int, int, int
     try:
         validation_year = year if year is not None else (2000 if month == 2 and day == 29 else 2001)
         date(validation_year, month, day)
-    except ValueError as err:
+    except (ValueError, OverflowError) as err:
         raise EventValidationError("day is not valid for the selected month") from err
     return month, day, year
 
@@ -117,6 +143,8 @@ class AnnualEvent:
     important: bool = False
     enabled: bool = True
     expose_entity: bool = False
+    share_with_assist: bool = False
+    expose_year: bool = False
     proactive_mode: str = PROACTIVE_MODE_DEFAULT
     proactive_advance_days: tuple[int, ...] = ()
     proactive_day_of: bool = True
@@ -131,7 +159,18 @@ class AnnualEvent:
         payload.setdefault("id", str(uuid4()))
         payload.setdefault("created_at", now)
         payload.setdefault("updated_at", now)
-        return cls.from_dict(payload)
+        event = cls.from_dict(payload)
+        event.validate_new_values()
+        return event
+
+    def validate_new_values(self, previous: AnnualEvent | None = None) -> None:
+        """Keep older rows readable even if stricter limits apply to new edits."""
+        if (previous is None or self.name != previous.name) and len(self.name) > MAX_NAME_LENGTH:
+            raise EventValidationError(f"name must have at most {MAX_NAME_LENGTH} characters")
+        if (self.year, self.month, self.day) == (9999, 12, 31) and (
+            previous is None or (previous.year, previous.month, previous.day) != (9999, 12, 31)
+        ):
+            raise EventValidationError("31 December 9999 has no representable calendar end date")
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> AnnualEvent:
@@ -149,10 +188,12 @@ class AnnualEvent:
         category = _clean_text(data.get("category"), "category")
         if category is not None and not _CATEGORY_RE.fullmatch(category):
             raise EventValidationError("category contains unsupported characters")
+        if category and (key := category_key(category).replace(" ", "_")) in BUILT_IN_CATEGORIES:
+            category = key
         icon = _clean_text(data.get("icon"), "icon")
         if icon is not None and not _ICON_RE.fullmatch(icon):
             raise EventValidationError("icon must be a Home Assistant icon ID such as mdi:calendar")
-        notes = _clean_text(data.get("notes"), "notes")
+        notes = _clean_notes(data.get("notes"))
         created_at = _clean_text(data.get("created_at"), "created_at", required=True)
         updated_at = _clean_text(data.get("updated_at"), "updated_at", required=True)
         assert created_at is not None and updated_at is not None
@@ -166,6 +207,8 @@ class AnnualEvent:
             ("important", False),
             ("enabled", True),
             ("expose_entity", False),
+            ("share_with_assist", False),
+            ("expose_year", False),
             ("proactive_day_of", True),
         ):
             value = data.get(field, default)
@@ -201,12 +244,23 @@ class AnnualEvent:
             raise EventValidationError(f"fields cannot be updated: {', '.join(sorted(forbidden))}")
         payload = self.to_dict()
         payload.update(changes)
-        payload["updated_at"] = utc_now_iso()
-        return self.from_dict(payload)
+        # The revision checked by a second editor must change even on a frozen clock.
+        stamp = datetime.now(UTC)
+        previous = datetime.fromisoformat(self.updated_at)
+        if previous.tzinfo is None:
+            previous = previous.replace(tzinfo=UTC)
+        if stamp <= previous and previous.year < 9999:
+            stamp = previous + timedelta(microseconds=1)
+        payload["updated_at"] = stamp.isoformat().replace("+00:00", "Z")
+        event = self.from_dict(payload)
+        event.validate_new_values(self)
+        return event
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize to a JSON-safe dictionary."""
-        result = asdict(self)
+        # All fields are immutable scalars or tuples. A deep copy of every row
+        # on each save is unnecessary. Only the two arrays need fresh lists.
+        result = {key: getattr(self, key) for key in _EVENT_FIELDS}
         result["aliases"] = list(self.aliases)
         result["proactive_advance_days"] = list(self.proactive_advance_days)
         return result
@@ -214,6 +268,9 @@ class AnnualEvent:
     def with_timestamps(self, *, created_at: str, updated_at: str) -> AnnualEvent:
         """Replace timestamps, primarily for deterministic tests."""
         return replace(self, created_at=created_at, updated_at=updated_at)
+
+
+_EVENT_FIELDS = tuple(field.name for field in fields(AnnualEvent))
 
 
 @dataclass(frozen=True, slots=True)

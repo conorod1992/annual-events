@@ -12,7 +12,15 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.service import async_register_admin_service
 
 from .const import DOMAIN, MAX_BETWEEN_DAYS, MAX_BETWEEN_RESULTS, MAX_SEARCH_LIMIT
-from .helpers import event_with_next, get_manager, get_policy, local_today, parse_date
+from .helpers import (
+    event_page,
+    event_with_next,
+    get_manager,
+    get_policy,
+    local_today,
+    occurrence_page,
+    parse_date,
+)
 from .models import EventNotFoundError, EventValidationError
 from .schema import CREATE_FIELDS, UPDATE_FIELDS, coerce_integer
 
@@ -49,45 +57,52 @@ async def async_register_services(hass: HomeAssistant) -> None:
     async def update(call: ServiceCall) -> dict[str, Any]:
         try:
             changes = {key: value for key, value in call.data.items() if key in _UPDATE_KEYS}
-            event = await get_manager(hass).async_update_event(call.data["event_id"], changes)
+            event = await get_manager(hass).async_update_event(
+                call.data["event_id"],
+                changes,
+                expected_updated_at=call.data.get("expected_updated_at"),
+            )
             return {"event": event_with_next(hass, event)}
         except (EventNotFoundError, EventValidationError) as err:
             _raise_action_error(err)
 
     async def delete(call: ServiceCall) -> dict[str, Any]:
         try:
-            event = await get_manager(hass).async_delete_event(call.data["event_id"])
+            event = await get_manager(hass).async_delete_event(
+                call.data["event_id"], expected_updated_at=call.data.get("expected_updated_at")
+            )
             return {"deleted": True, "event_id": event.id}
         except EventNotFoundError as err:
             _raise_action_error(err)
 
     async def search(call: ServiceCall) -> dict[str, Any]:
+        user_id = call.context.user_id
+        user = await hass.auth.async_get_user(user_id) if user_id else None
+        privileged = user_id is None or bool(user and user.is_admin)
+        if not privileged and call.data.get("enabled") is False:
+            return event_page(hass, [], call.data["limit"])
         records = get_manager(hass).async_search_events(
             call.data["query"],
-            limit=call.data["limit"],
+            limit=call.data["limit"] + 1,
             category=call.data.get("category"),
-            enabled=call.data.get("enabled"),
+            enabled=call.data.get("enabled") if privileged else True,
+            include_notes=False,
+            include_aliases=privileged,
         )
-        return {
-            "events": [event_with_next(hass, event) for event in records],
-            "count": len(records),
-        }
+        return event_page(hass, records, call.data["limit"])
 
     async def upcoming(call: ServiceCall) -> dict[str, Any]:
         today = local_today()
         records = get_manager(hass).async_get_upcoming(
             today,
             days=call.data["days"],
-            limit=call.data["limit"],
+            limit=call.data["limit"] + 1,
             policy=get_policy(hass),
             category=call.data.get("category"),
             important_only=call.data["important_only"],
             enabled_only=True,
         )
-        return {
-            "occurrences": [item.to_dict(relative_to=today) for item in records],
-            "count": len(records),
-        }
+        return occurrence_page(records, today, call.data["limit"])
 
     async def between(call: ServiceCall) -> dict[str, Any]:
         start, end = parse_date(call.data["start"], "start"), parse_date(call.data["end"], "end")
@@ -98,17 +113,14 @@ async def async_register_services(hass: HomeAssistant) -> None:
         records = get_manager(hass).async_get_occurrences_between(
             start,
             end,
-            limit=call.data["limit"],
+            limit=call.data["limit"] + 1,
             policy=get_policy(hass),
             category=call.data.get("category"),
             important_only=call.data["important_only"],
             enabled_only=True,
         )
         today = local_today()
-        return {
-            "occurrences": [item.to_dict(relative_to=today) for item in records],
-            "count": len(records),
-        }
+        return occurrence_page(records, today, call.data["limit"])
 
     async def get_next(call: ServiceCall) -> dict[str, Any]:
         today = local_today()
@@ -127,18 +139,19 @@ async def async_register_services(hass: HomeAssistant) -> None:
         records = get_manager(hass).async_get_occurrences_between(
             target,
             target,
+            limit=MAX_BETWEEN_RESULTS + 1,
             policy=get_policy(hass),
             category=call.data.get("category"),
             important_only=call.data["important_only"],
             enabled_only=True,
         )
         today = local_today()
-        return {
-            "count": len(records),
-            "occurrences": [item.to_dict(relative_to=today) for item in records],
-        }
+        return occurrence_page(records, today, MAX_BETWEEN_RESULTS)
 
-    update_service_schema: dict[Any, Any] = {vol.Required("event_id"): cv.string}
+    update_service_schema: dict[Any, Any] = {
+        vol.Required("event_id"): cv.string,
+        vol.Optional("expected_updated_at"): str,
+    }
     update_service_schema.update(UPDATE_FIELDS)
 
     async_register_admin_service(
@@ -162,7 +175,9 @@ async def async_register_services(hass: HomeAssistant) -> None:
         DOMAIN,
         SERVICE_DELETE,
         delete,
-        schema=vol.Schema({vol.Required("event_id"): cv.string}),
+        schema=vol.Schema(
+            {vol.Required("event_id"): cv.string, vol.Optional("expected_updated_at"): str}
+        ),
         supports_response=SupportsResponse.OPTIONAL,
     )
     hass.services.async_register(

@@ -1,0 +1,60 @@
+blueprint:
+  name: Annual Events reminder
+  description: >-
+    Notify a selected entity for enabled Annual Events. Uses the occurrence date
+    at delivery time and skips expired notices. For action-only mobile services
+    use the equivalent YAML example in the Annual Events README.
+  domain: automation
+  homeassistant:
+    min_version: "2026.7.0"
+  input:
+    recipient:
+      name: Notification entity
+      selector:
+        entity:
+          filter:
+            - domain: notify
+    important_only:
+      name: Only important events
+      default: false
+      selector:
+        boolean: {}
+    days_before:
+      name: Send advance notices
+      default: true
+      selector:
+        boolean: {}
+    day_of:
+      name: Send notices on the day
+      default: true
+      selector:
+        boolean: {}
+
+mode: queued
+max: 25
+triggers:
+  - trigger: event
+    event_type: annual_events_occurrence
+variables:
+  important_only: !input important_only
+  days_before: !input days_before
+  day_of: !input day_of
+  remaining: >-
+    {{ (as_datetime(trigger.event.data.occurrence_date).date() - now().date()).days }}
+conditions:
+  - condition: template
+    value_template: >-
+      {{ (not important_only or trigger.event.data.important)
+         and ((day_of and trigger.event.data.trigger == 'today' and remaining | int == 0)
+              or (days_before and trigger.event.data.trigger == 'advance' and remaining | int > 0)) }}
+actions:
+  - action: notify.send_message
+    target:
+      entity_id: !input recipient
+    data:
+      message: >-
+        {% if remaining | int == 0 %}
+          {{ trigger.event.data.name }} is today.
+        {% else %}
+          {{ trigger.event.data.name }} is in {{ remaining }} {{ 'day' if remaining | int == 1 else 'days' }}.
+        {% endif %}

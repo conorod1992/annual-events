@@ -180,3 +180,94 @@ async def test_get_next_and_get_for_date_filters(hass, freezer):
         return_response=True,
     )
     assert empty == {"event": None}
+
+
+async def test_action_ranges_truncation_and_revision_guards(hass, freezer):
+    """The Developer Tools actions should match the panel date and update contracts."""
+    freezer.move_to("2026-08-01 18:00:00+00:00")
+    manager = await setup_actions(hass)
+
+    async def call(action, **data):
+        return await hass.services.async_call(
+            DOMAIN, action, data, blocking=True, return_response=True
+        )
+
+    for name in ("One", "Two"):
+        created = (
+            await call(
+                "create_event",
+                name=name,
+                month=" 08 ",
+                day="7",
+                notes="Admin only",
+                proactive_advance_days=["7", "30"],
+                category="School Club",
+            )
+        )["event"]
+        assert created["proactive_advance_days"] == [30, 7]
+    summary = await call("search", query="Admin only")
+    assert summary == {"events": [], "count": 0, "has_more": False}
+    selected = await call(
+        "get_between", start="2026-08-07", end="2026-08-07", category="school_club", limit=1
+    )
+    assert selected["count"] == 1 and selected["has_more"]
+    assert selected["occurrences"][0]["name"] == "One"
+    assert selected["occurrences"][0]["days_until"] == 6
+    assert (await call("get_upcoming", days=5))["count"] == 0
+    assert (await call("get_upcoming", days=6))["count"] == 2
+    for start, end in (
+        ("20260801", "2026-08-07"),
+        ("2026-08-08", "2026-08-07"),
+        ("1990-01-01", "2026-08-07"),
+    ):
+        with pytest.raises(HomeAssistantError):
+            await call("get_between", start=start, end=end)
+    stale = {"event_id": created["id"], "expected_updated_at": created["updated_at"]}
+    fresh = (await call("update_event", **stale, important=True))["event"]
+    assert fresh["updated_at"] != created["updated_at"]
+    for action, changes in (("update_event", {"important": False}), ("delete_event", {})):
+        with pytest.raises(HomeAssistantError, match="changed"):
+            await call(action, **stale, **changes)
+    assert manager.async_get_event(created["id"]).important
+    deleted = await call(
+        "delete_event", event_id=created["id"], expected_updated_at=fresh["updated_at"]
+    )
+    assert deleted["deleted"]
+
+
+async def test_read_only_action_search_cannot_match_hidden_fields(
+    hass, hass_ws_client, hass_read_only_access_token
+):
+    manager = await setup_actions(hass)
+    await manager.async_create_event(
+        {"name": "Visible", "month": 1, "day": 3, "aliases": ["Alias"], "notes": "Details"}
+    )
+    await manager.async_create_event({"name": "Dormant", "month": 1, "day": 3, "enabled": False})
+    reader = await hass_ws_client(hass, hass_read_only_access_token)
+    for fields in (
+        {"query": "Alias"},
+        {"query": "Details"},
+        {"query": "Dormant"},
+        {"query": "", "enabled": False},
+    ):
+        await reader.send_json_auto_id(
+            {
+                "type": "call_service",
+                "domain": DOMAIN,
+                "service": "search",
+                "service_data": fields,
+                "return_response": True,
+            }
+        )
+        data = await reader.receive_json()
+        assert data["success"] and data["result"]["response"]["count"] == 0
+
+
+@pytest.mark.parametrize(
+    "value", [False, True, 2.0, 7.9, "1_2", "+2", "7.0", "7,,2", "2e1", {}, None]
+)
+def test_action_integer_validation(value):
+    from custom_components.annual_events.schema import coerce_integer
+
+    with pytest.raises(vol.Invalid, match="expected integer"):
+        coerce_integer(value)

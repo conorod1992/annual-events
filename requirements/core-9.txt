@@ -1,0 +1,10 @@
+# Core 2026.9 is the transition from voluptuous-openapi to probatio for Assist.
+homeassistant==2026.9.4
+pytest-homeassistant-custom-component==0.13.367
+bluetooth-auto-recovery==1.6.4
+habluetooth==6.26.11
+hassil==3.12.1
+home-assistant-frontend==20260826.7
+home-assistant-intents==2026.8.28
+gazetteer-matcher==1.1.0
+probatio==0.11.4

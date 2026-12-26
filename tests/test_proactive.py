@@ -56,7 +56,7 @@ class MemoryDeliveryStorage:
 
 
 class CorruptDeliveryStorage(MemoryDeliveryStorage):
-    """Delivery storage that starts malformed but can be safely reset."""
+    """Delivery storage that can only be fixed by repair."""
 
     def __init__(self):
         super().__init__()
@@ -141,6 +141,10 @@ async def test_advance_day_of_disabled_and_restart_deduplication(hass, freezer):
         "days_until": 7,
         "trigger": "advance",
         "advance_days": 7,
+        "delivery_id": f"{advance.id}|2026-08-08|advance|7",
+        "is_catch_up": False,
+        "scheduled_for": "2026-08-01",
+        "days_remaining": 7,
     }
     assert next(item for item in seen if item["trigger"] == "today")["event_id"] == today.id
     assert storage.last_reconciled_date == date(2026, 8, 1)
@@ -154,7 +158,7 @@ async def test_advance_day_of_disabled_and_restart_deduplication(hass, freezer):
     restarted.async_stop()
 
 
-async def test_malformed_delivery_storage_is_reset_without_blocking_startup(hass, freezer):
+async def test_malformed_delivery_storage_waits_for_repair_and_retries(hass, freezer):
     freezer.move_to("2026-08-01 18:00:00+00:00")
     manager, entry = await prepare(hass)
     event = await manager.async_create_event(event_data(name="Today", day=1))
@@ -166,8 +170,15 @@ async def test_malformed_delivery_storage_is_reset_without_blocking_startup(hass
     await coordinator.async_start()
     await hass.async_block_till_done()
 
-    assert storage.corrupt is False
-    assert storage.save_count >= 1
+    assert storage.corrupt is True
+    assert storage.save_count == 0
+    assert coordinator.status["retry_pending"]
+    assert seen == []
+    storage.corrupt = False
+    freezer.move_to("2026-08-01 18:01:05+00:00")
+    async_fire_time_changed(hass, datetime(2026, 8, 1, 18, 1, 5, tzinfo=UTC))
+    await hass.async_block_till_done()
+    assert not coordinator.status["retry_pending"]
     assert len(seen) == 1
     assert seen[0]["event_id"] == event.id
     assert storage.pending == {}
@@ -254,6 +265,9 @@ async def test_startup_replays_missed_due_dates_and_advances_checkpoint(hass, fr
     assert seen[0]["occurrence_date"] == "2026-08-15"
     assert seen[0]["advance_days"] == 7
     assert seen[0]["days_until"] == 7
+    assert seen[0]["days_remaining"] == 5
+    assert seen[0]["is_catch_up"]
+    assert seen[0]["scheduled_for"] == "2026-08-08"
     assert storage.last_reconciled_date == date(2026, 8, 10)
     coordinator.async_stop()
 

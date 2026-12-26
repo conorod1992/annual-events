@@ -8,20 +8,15 @@ import voluptuous as vol
 from homeassistant.helpers import config_validation as cv
 
 from .const import BUILT_IN_CATEGORIES, MAX_ADVANCE_NOTICE_DAYS, PROACTIVE_MODES
+from .models import integer_input
 
 
 def coerce_integer(value: Any) -> int:
     """Accept integer values and integer strings without truncating fractions."""
-    if isinstance(value, bool):
-        raise vol.Invalid("expected integer")
-    if isinstance(value, int):
-        return value
-    if isinstance(value, str):
-        try:
-            return int(value.strip())
-        except ValueError as err:
-            raise vol.Invalid("expected integer") from err
-    raise vol.Invalid("expected integer")
+    try:
+        return integer_input(value)
+    except ValueError as err:
+        raise vol.Invalid("expected integer") from err
 
 
 _PROACTIVE_DAYS = vol.All(
@@ -41,6 +36,8 @@ CREATE_FIELDS = {
     vol.Optional("important", default=False): cv.boolean,
     vol.Optional("enabled", default=True): cv.boolean,
     vol.Optional("expose_entity", default=False): cv.boolean,
+    vol.Optional("share_with_assist", default=False): cv.boolean,
+    vol.Optional("expose_year", default=False): cv.boolean,
     vol.Optional("proactive_mode", default="default"): vol.In(PROACTIVE_MODES),
     vol.Optional("proactive_advance_days", default=[]): _PROACTIVE_DAYS,
     vol.Optional("proactive_day_of", default=True): cv.boolean,
@@ -58,6 +55,8 @@ UPDATE_FIELDS = {
     vol.Optional("important"): cv.boolean,
     vol.Optional("enabled"): cv.boolean,
     vol.Optional("expose_entity"): cv.boolean,
+    vol.Optional("share_with_assist"): cv.boolean,
+    vol.Optional("expose_year"): cv.boolean,
     vol.Optional("proactive_mode"): vol.In(PROACTIVE_MODES),
     vol.Optional("proactive_advance_days"): _PROACTIVE_DAYS,
     vol.Optional("proactive_day_of"): cv.boolean,

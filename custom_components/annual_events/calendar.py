@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 from homeassistant.components.calendar import CalendarEntity, CalendarEvent
 from homeassistant.config_entries import ConfigEntry
@@ -36,6 +36,7 @@ async def async_setup_entry(
 class AnnualEventsCalendar(CalendarEntity):
     """Expand annual records into all-day calendar events."""
 
+    _attr_should_poll = False
     _attr_has_entity_name = True
     _attr_name = "Annual Events"
     _attr_unique_id = "annual_events_calendar"
@@ -62,12 +63,19 @@ class AnnualEventsCalendar(CalendarEntity):
     def event(self) -> CalendarEvent | None:
         """Return the current or next event from in-memory records."""
         occurrence = self._manager.async_get_next(local_today(), policy=get_policy(self._hass_ref))
-        return self._calendar_event(occurrence) if occurrence else None
+        # Old versions accepted date.max. It has no representable all-day end.
+        return (
+            self._calendar_event(occurrence)
+            if occurrence and occurrence.occurrence_date < date.max
+            else None
+        )
 
     async def async_get_events(
         self, hass: HomeAssistant, start_date: datetime, end_date: datetime
     ) -> list[CalendarEvent]:
         """Return expanded events using the calendar API's end-exclusive range."""
+        if end_date <= start_date:
+            return []
         start = start_date.date()
         end = end_date.date()
         if end_date.time() == datetime.min.time():
@@ -75,6 +83,8 @@ class AnnualEventsCalendar(CalendarEntity):
         if end < start:
             return []
         occurrences = self._manager.async_get_occurrences_between(
-            start, end, policy=get_policy(hass), limit=5000, enabled_only=True
+            start, end, policy=get_policy(hass), enabled_only=True
         )
-        return [self._calendar_event(item) for item in occurrences]
+        return [
+            self._calendar_event(item) for item in occurrences if item.occurrence_date < date.max
+        ]
