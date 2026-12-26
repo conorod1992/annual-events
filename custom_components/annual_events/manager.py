@@ -6,19 +6,33 @@ import asyncio
 import logging
 from collections import Counter
 from collections.abc import Callable
-from datetime import date
-from typing import Any, Protocol
+from datetime import date, timedelta
+from typing import TYPE_CHECKING, Any, Protocol
+from uuid import uuid4
 
 from homeassistant.exceptions import HomeAssistantError
 
-from .calculations import LeapDayPolicy, next_occurrence, occurrences_between, search_events
+from .calculations import (
+    LeapDayPolicy,
+    iter_occurrences,
+    next_occurrence,
+    normalize_text,
+    occurrence_sort_key,
+    occurrences_between,
+    search_events,
+)
+from .const import BUILT_IN_CATEGORIES
 from .models import (
     AnnualEvent,
     DuplicateEventIdError,
     EventNotFoundError,
     EventOccurrence,
     EventValidationError,
+    category_key,
 )
+
+if TYPE_CHECKING:
+    from .proactive import ProactiveEventCoordinator
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -30,6 +44,10 @@ _STORAGE_INTEGRITY_MESSAGE = (
 
 class StorageIntegrityError(HomeAssistantError):
     """Raised when stored records make collection mutations unsafe."""
+
+
+class RevisionConflictError(HomeAssistantError):
+    """The editor or batch was prepared against an older snapshot."""
 
 
 class StorageProtocol(Protocol):
@@ -48,6 +66,13 @@ class AnnualEventsManager:
         self._events: dict[str, AnnualEvent] = {}
         self._invalid_storage_record_count = 0
         self._lock = asyncio.Lock()
+        self._closing = False
+        self.revision = uuid4().hex
+        self.coordinator: ProactiveEventCoordinator | None = None
+        self._cache_date: tuple[date, LeapDayPolicy] | None = None
+        self._next_by_id: dict[str, EventOccurrence] = {}
+        self._next_by_importance: dict[bool, EventOccurrence | None] = {}
+        self._counts: dict[int, int] = {}
 
     async def async_load(self) -> None:
         """Load valid stored events while protecting malformed records from overwrite."""
@@ -68,67 +93,90 @@ class AnnualEventsManager:
                 "available but changes are disabled to protect stored data",
                 invalid,
             )
-        self._events = loaded
+        self._publish(loaded)
         self._invalid_storage_record_count = invalid
 
-    def _ensure_storage_writable(self) -> None:
-        """Refuse any collection mutation that could overwrite malformed stored rows."""
-        if self._invalid_storage_record_count:
+    @property
+    def available(self) -> bool:
+        """A closing entry no longer accepts requests."""
+        return not self._closing
+
+    @property
+    def incomplete(self) -> bool:
+        """A read-only subset is unsafe for pruning or reminder checkpoints."""
+        return self._invalid_storage_record_count != 0
+
+    async def async_drain(self) -> None:
+        """Reject new requests and wait for an in-flight write before unloading."""
+        self._closing = True
+        async with self._lock:
+            pass
+
+    def resume(self) -> None:
+        """An unsuccessful unload leaves this manager responsible for mutations."""
+        self._closing = False
+
+    def _ensure_storage_writable(self, revision: str | None = None) -> None:
+        if self._closing:
+            raise HomeAssistantError("Annual Events is reloading. Retry after it is ready.")
+        if self.incomplete:
             raise StorageIntegrityError(_STORAGE_INTEGRITY_MESSAGE)
+        if revision is not None and revision != self.revision:
+            raise RevisionConflictError("The collection changed. Refresh and review your changes.")
 
-    def _snapshot(self) -> list[dict[str, Any]]:
-        return [
-            event.to_dict() for event in sorted(self._events.values(), key=lambda item: item.id)
-        ]
+    def _publish(self, snapshot: dict[str, AnnualEvent]) -> None:
+        self._events = snapshot
+        self.revision = uuid4().hex
+        self._cache_date = None
+        self._next_by_id.clear()
+        self._next_by_importance.clear()
+        self._counts.clear()
 
-    async def _persist_and_notify(self) -> None:
-        await self._storage.async_save(self._snapshot())
-        self._notify()
+    async def _commit(self, snapshot: dict[str, AnnualEvent]) -> None:
+        """Readers continue to see the last committed snapshot throughout I/O."""
+        await self._storage.async_save([event.to_dict() for event in snapshot.values()])
+        self._publish(snapshot)
+        try:
+            self._notify()
+        except Exception:
+            # The save already succeeded. Retrying a successful create duplicates it.
+            _LOGGER.exception("Saved Annual Events but could not refresh listeners")
 
     async def async_create_event(self, data: dict[str, Any]) -> AnnualEvent:
-        """Create and persist one event."""
         event = AnnualEvent.create(data)
         async with self._lock:
             self._ensure_storage_writable()
             if event.id in self._events:
                 raise DuplicateEventIdError(f"event id already exists: {event.id}")
-            self._events[event.id] = event
-            try:
-                await self._persist_and_notify()
-            except Exception:
-                self._events.pop(event.id, None)
-                raise
+            await self._commit({**self._events, event.id: event})
         return event
 
-    async def async_update_event(self, event_id: str, changes: dict[str, Any]) -> AnnualEvent:
-        """Apply only explicit fields and persist."""
+    def _current(self, event_id: str, expected_updated_at: str | None) -> AnnualEvent:
+        event = self.async_get_event(event_id)
+        if expected_updated_at is not None and expected_updated_at != event.updated_at:
+            raise RevisionConflictError("This event changed elsewhere. Review the latest version.")
+        return event
+
+    async def async_update_event(
+        self, event_id: str, changes: dict[str, Any], *, expected_updated_at: str | None = None
+    ) -> AnnualEvent:
+        """Apply explicit fields and an optional optimistic concurrency check."""
         async with self._lock:
-            old = self._events.get(event_id)
-            if old is None:
-                raise EventNotFoundError(event_id)
             self._ensure_storage_writable()
+            old = self._current(event_id, expected_updated_at)
             new = old.updated(changes)
-            self._events[event_id] = new
-            try:
-                await self._persist_and_notify()
-            except Exception:
-                self._events[event_id] = old
-                raise
+            await self._commit({**self._events, event_id: new})
         return new
 
-    async def async_delete_event(self, event_id: str) -> AnnualEvent:
-        """Delete exactly one record by ID."""
+    async def async_delete_event(
+        self, event_id: str, *, expected_updated_at: str | None = None
+    ) -> AnnualEvent:
         async with self._lock:
-            old = self._events.get(event_id)
-            if old is None:
-                raise EventNotFoundError(event_id)
             self._ensure_storage_writable()
-            del self._events[event_id]
-            try:
-                await self._persist_and_notify()
-            except Exception:
-                self._events[event_id] = old
-                raise
+            old = self._current(event_id, expected_updated_at)
+            candidate = self._events.copy()
+            del candidate[event_id]
+            await self._commit(candidate)
         return old
 
     def async_get_event(self, event_id: str) -> AnnualEvent:
@@ -140,7 +188,7 @@ class AnnualEventsManager:
 
     def async_list_events(self) -> list[AnnualEvent]:
         """Return a deterministic immutable-record snapshot."""
-        return sorted(self._events.values(), key=lambda item: (item.name.casefold(), item.id))
+        return sorted(self._events.values(), key=lambda item: (normalize_text(item.name), item.id))
 
     def async_search_events(
         self,
@@ -151,17 +199,27 @@ class AnnualEventsManager:
         enabled: bool | None = None,
         important: bool | None = None,
         expose_entity: bool | None = None,
+        include_notes: bool = True,
+        include_aliases: bool = True,
+        assist_only: bool = False,
     ) -> list[AnnualEvent]:
         """Search records after applying collection filters."""
         events = [
             event
             for event in self._events.values()
-            if (category is None or event.category == category)
+            if (category is None or category_key(event.category) == category_key(category))
+            and (not assist_only or (event.enabled and event.share_with_assist))
             and (enabled is None or event.enabled is enabled)
             and (important is None or event.important is important)
             and (expose_entity is None or event.expose_entity is expose_entity)
         ]
-        return search_events(events, query, len(events) if limit is None else limit)
+        return search_events(
+            events,
+            query,
+            len(events) if limit is None else limit,
+            include_notes=include_notes,
+            include_aliases=include_aliases,
+        )
 
     def async_get_upcoming(
         self,
@@ -169,14 +227,13 @@ class AnnualEventsManager:
         *,
         days: int,
         policy: LeapDayPolicy,
-        limit: int = 100,
+        limit: int | None = 100,
+        assist_only: bool = False,
         category: str | None = None,
         important_only: bool = False,
         enabled_only: bool = True,
     ) -> list[EventOccurrence]:
         """Return sorted occurrences within a day horizon."""
-        from datetime import timedelta
-
         return self.async_get_occurrences_between(
             today,
             today + timedelta(days=days),
@@ -185,6 +242,7 @@ class AnnualEventsManager:
             category=category,
             important_only=important_only,
             enabled_only=enabled_only,
+            assist_only=assist_only,
         )
 
     def async_get_next(
@@ -196,25 +254,39 @@ class AnnualEventsManager:
         important_only: bool = False,
     ) -> EventOccurrence | None:
         """Return the next enabled occurrence matching collection filters."""
-        candidates = [
+        self._select_cache(today, policy)
+        if category is None and important_only in self._next_by_importance:
+            return self._next_by_importance[important_only]
+        candidates = (
             self.next_for_event(event, today, policy)
             for event in self._events.values()
             if event.enabled
-            and (category is None or event.category == category)
+            and (category is None or category_key(event.category) == category_key(category))
             and (not important_only or event.important)
-        ]
-        return (
-            min(
-                candidates,
-                key=lambda item: (
-                    item.occurrence_date,
-                    item.name.casefold(),
-                    item.event_id,
-                ),
-            )
-            if candidates
-            else None
         )
+        result = min(candidates, key=occurrence_sort_key, default=None)
+        if category is None:
+            self._next_by_importance[important_only] = result
+        return result
+
+    def _select_cache(self, today: date, policy: LeapDayPolicy) -> None:
+        if self._cache_date != (today, policy):
+            self._cache_date = today, policy
+            self._next_by_id.clear()
+            self._next_by_importance.clear()
+            self._counts.clear()
+
+    def count_upcoming(self, today: date, days: int, policy: LeapDayPolicy) -> int:
+        """Count every occurrence, even above public response limits."""
+        self._select_cache(today, policy)
+        if days not in self._counts:
+            self._counts[days] = sum(
+                1
+                for _ in iter_occurrences(
+                    self._events.values(), today, today + timedelta(days=days), policy
+                )
+            )
+        return self._counts[days]
 
     def async_get_occurrences_between(
         self,
@@ -222,7 +294,8 @@ class AnnualEventsManager:
         end: date,
         *,
         policy: LeapDayPolicy,
-        limit: int = 5000,
+        limit: int | None = None,
+        assist_only: bool = False,
         category: str | None = None,
         important_only: bool = False,
         enabled_only: bool = True,
@@ -231,28 +304,36 @@ class AnnualEventsManager:
         selected = [
             event
             for event in self._events.values()
-            if (category is None or event.category == category)
+            if (category is None or category_key(event.category) == category_key(category))
             and (not important_only or event.important)
             and (not enabled_only or event.enabled)
+            and (not assist_only or (event.enabled and event.share_with_assist))
         ]
-        if not enabled_only:
-            selected = [
-                event
-                if event.enabled
-                else AnnualEvent.from_dict({**event.to_dict(), "enabled": True})
-                for event in selected
-            ]
-        return occurrences_between(selected, start, end, policy)[:limit]
+        results = occurrences_between(selected, start, end, policy, enabled_only=enabled_only)
+        return results if limit is None else results[:limit]
 
     def next_for_event(
         self, event: AnnualEvent, today: date, policy: LeapDayPolicy
     ) -> EventOccurrence:
         """Return the next occurrence for an event."""
-        return next_occurrence(event, today, policy)
+        if self._events.get(event.id) is not event:
+            return next_occurrence(event, today, policy)
+        self._select_cache(today, policy)
+        if event.id not in self._next_by_id:
+            self._next_by_id[event.id] = next_occurrence(event, today, policy)
+        return self._next_by_id[event.id]
 
     def diagnostics_counts(self) -> dict[str, Any]:
         """Return aggregate-only, privacy-safe counts."""
         events = list(self._events.values())
+        categories = Counter(
+            event.category
+            if event.category in BUILT_IN_CATEGORIES
+            else "other"
+            if event.category
+            else "uncategorized"
+            for event in events
+        )
         return {
             "event_count": len(events),
             "enabled_count": sum(event.enabled for event in events),
@@ -260,7 +341,5 @@ class AnnualEventsManager:
             "exposed_entity_count": sum(event.expose_entity for event in events),
             "invalid_storage_record_count": self._invalid_storage_record_count,
             "storage_mutations_blocked": bool(self._invalid_storage_record_count),
-            "category_counts": dict(
-                sorted(Counter(event.category or "uncategorized" for event in events).items())
-            ),
+            "category_counts": dict(sorted(categories.items())),
         }

@@ -10,30 +10,45 @@ from datetime import date, datetime, time, timedelta
 from typing import Any, Protocol, cast
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant, callback
-from homeassistant.helpers.dispatcher import async_dispatcher_connect
-from homeassistant.helpers.event import async_track_time_change
-from homeassistant.helpers.storage import Store
+from homeassistant.core import CoreState, HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import issue_registry as ir
+from homeassistant.helpers.dispatcher import async_dispatcher_connect, async_dispatcher_send
+from homeassistant.helpers.event import (
+    async_call_later,
+    async_track_time_change,
+    async_track_utc_time_change,
+)
+from homeassistant.helpers.start import async_at_started
 from homeassistant.util import dt as dt_util
 
+from .calculations import iter_occurrences
 from .const import (
+    COLLECTION_KEY,
     CONF_EMIT_DAY_OF,
+    CONF_EXPIRED_REMINDERS,
     CONF_TRIGGER_TIME,
     DEFAULT_EMIT_DAY_OF,
+    DEFAULT_EXPIRED_REMINDERS,
     DEFAULT_TRIGGER_TIME,
     DELIVERY_RETENTION_DAYS,
     DELIVERY_STORAGE_KEY,
     DELIVERY_STORAGE_VERSION,
+    DOMAIN,
+    EVENT_CATCH_UP,
     EVENT_OCCURRENCE,
+    MAX_ADVANCE_NOTICE_DAYS,
     MAX_DELIVERY_LEDGER_ENTRIES,
     MAX_PROACTIVE_CATCHUP_DAYS,
     PROACTIVE_MODE_CUSTOM,
     PROACTIVE_MODE_OFF,
+    SIGNAL_STATUS,
     SIGNAL_UPDATED,
 )
 from .helpers import get_advance_notice_days, get_policy
 from .manager import AnnualEventsManager
-from .models import AnnualEvent, EventOccurrence
+from .models import AnnualEvent, EventNotFoundError, EventOccurrence
+from .storage import async_load_checked, async_save_verified, private_store
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -59,10 +74,10 @@ class DeliveryStorage:
     """Persist logical delivery IDs separately from event records."""
 
     def __init__(self, hass: HomeAssistant, entry_id: str) -> None:
-        self._store = Store[dict[str, Any]](
-            hass,
-            DELIVERY_STORAGE_VERSION,
-            f"{DELIVERY_STORAGE_KEY}.{entry_id}",
+        self._hass = hass
+        self._collection = private_store(hass, COLLECTION_KEY)
+        self._store = private_store(
+            hass, f"{DELIVERY_STORAGE_KEY}.{entry_id}", DELIVERY_STORAGE_VERSION
         )
 
     @staticmethod
@@ -116,53 +131,67 @@ class DeliveryStorage:
         return key, {"delivered_on": delivered_on, "payload": dict(payload)}
 
     async def async_load(self) -> DeliveryState:
-        """Load the ledger, pending outbox, and optional restart catch-up checkpoint."""
-        data = await self._store.async_load()
+        """Keep valid delivery markers even if another row is malformed."""
+        data = await async_load_checked(self._hass, self._store)
+        identity = await async_load_checked(self._hass, self._collection)
         if data is None:
-            return DeliveryState({})
+            if identity and identity.get("history_ready"):
+                raise ValueError("The established reminder history is missing")
+            data = {"deliveries": {}, "pending": {}}
+            await async_save_verified(self._hass, self._store, data)
         if not isinstance(data, dict) or not isinstance(data.get("deliveries"), dict):
             raise ValueError("Annual Events delivery storage is invalid")
+        if identity and not identity.get("history_ready"):
+            await async_save_verified(
+                self._hass, self._collection, {**identity, "history_ready": True}
+            )
+
+        invalid = 0
         deliveries: dict[str, str] = {}
         for key, delivered_on in data["deliveries"].items():
-            if not isinstance(key, str) or not isinstance(delivered_on, str):
-                raise ValueError("Annual Events delivery storage contains an invalid row")
             try:
-                date.fromisoformat(delivered_on)
-            except ValueError as err:
-                raise ValueError("Annual Events delivery storage contains an invalid date") from err
-            deliveries[key] = delivered_on
-
+                if not isinstance(key, str):
+                    raise ValueError
+                deliveries[key] = date.fromisoformat(delivered_on).isoformat()
+            except (TypeError, ValueError):
+                invalid += 1
         raw_pending = data.get("pending", {})
         if not isinstance(raw_pending, dict):
             raise ValueError("Annual Events delivery storage contains an invalid pending outbox")
-        pending = dict(self._validate_pending_row(key, row) for key, row in raw_pending.items())
-
-        last_reconciled_date: date | None = None
-        raw_last_reconciled = data.get("last_reconciled_date")
-        if raw_last_reconciled is not None:
-            if not isinstance(raw_last_reconciled, str):
-                raise ValueError("Annual Events delivery storage contains an invalid checkpoint")
+        pending: dict[str, dict[str, Any]] = {}
+        for key, row in raw_pending.items():
             try:
-                last_reconciled_date = date.fromisoformat(raw_last_reconciled)
-            except ValueError as err:
-                raise ValueError(
-                    "Annual Events delivery storage contains an invalid checkpoint date"
-                ) from err
-        return DeliveryState(deliveries, last_reconciled_date, pending)
+                _, pending[key] = self._validate_pending_row(key, row)
+            except ValueError:
+                invalid += 1
+        checkpoint = data.get("last_reconciled_date")
+        try:
+            last_date = date.fromisoformat(checkpoint) if checkpoint is not None else None
+        except (TypeError, ValueError):
+            last_date = None
+            invalid += 1
+        if invalid:
+            _LOGGER.warning("Ignored %d invalid Annual Events reminder history rows", invalid)
+            ir.async_create_issue(
+                self._hass,
+                DOMAIN,
+                "invalid_history",
+                is_fixable=False,
+                severity=ir.IssueSeverity.WARNING,
+                translation_key="invalid_history",
+            )
+        return DeliveryState(deliveries, last_date, pending)
 
     async def async_save(self, state: DeliveryState) -> None:
-        """Atomically persist a deterministic bounded ledger, outbox and checkpoint."""
-        payload: dict[str, Any] = {
-            "deliveries": dict(sorted(state.deliveries.items())),
-            "pending": {key: state.pending[key] for key in sorted(state.pending)},
-        }
+        """Persist a detached ledger, outbox and checkpoint together."""
+        payload: dict[str, Any] = {"deliveries": state.deliveries, "pending": state.pending}
         if state.last_reconciled_date is not None:
             payload["last_reconciled_date"] = state.last_reconciled_date.isoformat()
-        await self._store.async_save(payload)
+        await async_save_verified(self._hass, self._store, payload)
 
 
 class ProactiveEventCoordinator:
-    """Reconcile due notifications against a persistent delivery ledger."""
+    """Deliver only persisted work, after automation listeners are active."""
 
     def __init__(
         self,
@@ -170,19 +199,38 @@ class ProactiveEventCoordinator:
         entry: ConfigEntry[AnnualEventsManager],
         manager: AnnualEventsManager,
         storage: DeliveryStorageProtocol | None = None,
+        *,
+        owner: str | None = None,
     ) -> None:
         self._hass = hass
         self._entry = entry
         self._manager = manager
-        self._storage = storage or DeliveryStorage(hass, entry.entry_id)
-        self._deliveries: dict[str, str] = {}
-        self._pending: dict[str, dict[str, Any]] = {}
-        self._last_reconciled_date: date | None = None
+        self._advance_days = frozenset(get_advance_notice_days(entry))
+        self._storage = storage or DeliveryStorage(hass, owner or entry.entry_id)
+        self._state = DeliveryState({})
         self._lock = asyncio.Lock()
         self._unsubscribers: list[Callable[[], None]] = []
         self._tasks: set[asyncio.Task[Any]] = set()
+        self._retry: Callable[[], None] | None = None
+        self._requested: datetime | None = None
+        self._loaded = False
         self._started = False
+        self._ready = False
         self._stopped = False
+        self._dirty = False
+        self._truncated = False
+        self._failed = False
+
+    @property
+    def status(self) -> dict[str, Any]:
+        """Safe for diagnostics, without IDs, names or dates of individual events."""
+        checkpoint = self._state.last_reconciled_date
+        return {
+            "last_reconciled_date": checkpoint.isoformat() if checkpoint else None,
+            "pending_count": len(self._state.pending),
+            "retry_pending": self._failed,
+            "catch_up_truncated": self._truncated,
+        }
 
     @property
     def trigger_time(self) -> time:
@@ -192,133 +240,219 @@ class ProactiveEventCoordinator:
             return value
         return time.fromisoformat(cast(str, value))
 
+    async def _async_load(self) -> None:
+        if not self._loaded:
+            self._state = await self._storage.async_load()
+            self._loaded = True
+
     async def async_start(self) -> None:
-        """Load delivery state, attach listeners, replay pending work, and catch up."""
+        """Validate history during setup. Neither replay nor catch-up can run early."""
         if self._started:
             return
         self._started = True
         self._stopped = False
         try:
             try:
-                state = await self._storage.async_load()
-            except ValueError as err:
-                _LOGGER.error(
-                    "Annual Events proactive delivery storage is malformed and will be reset; "
-                    "previously delivered reminders may be repeated: %s",
-                    err,
-                )
-                state = DeliveryState({})
-                await self._storage.async_save(state)
-            self._deliveries = state.deliveries
-            self._pending = state.pending
-            self._last_reconciled_date = state.last_reconciled_date
+                await self._async_load()
+            except (HomeAssistantError, OSError, ValueError, KeyError, TypeError) as err:
+                self._failed_check(err)
             trigger = self.trigger_time
-            self._unsubscribers.append(
-                async_track_time_change(
-                    self._hass,
-                    self._time_changed,
-                    hour=trigger.hour,
-                    minute=trigger.minute,
-                    second=trigger.second,
+            self._unsubscribers.extend(
+                (
+                    async_track_time_change(
+                        self._hass,
+                        self._time_changed,
+                        hour=trigger.hour,
+                        minute=trigger.minute,
+                        second=trigger.second,
+                    ),
+                    # A local wall time can be skipped entirely at the DST boundary.
+                    async_track_utc_time_change(self._hass, self._check_clock, second=0),
+                    async_dispatcher_connect(self._hass, SIGNAL_UPDATED, self._events_updated),
                 )
             )
-            self._unsubscribers.append(
-                async_dispatcher_connect(self._hass, SIGNAL_UPDATED, self._events_updated)
-            )
-            await self._async_replay_pending()
-            now = dt_util.now()
-            await self._async_prune(now.date())
-            await self._async_startup_reconcile(now)
-        except Exception:
+            if self._hass.state is CoreState.running:
+                self._ready = True
+                if self._loaded:
+                    await self._async_check(dt_util.now())
+            else:
+                self._unsubscribers.append(async_at_started(self._hass, self._at_started))
+        except BaseException:
             self.async_stop()
             raise
 
     @callback
+    def _at_started(self, _hass: HomeAssistant) -> None:
+        self._ready = True
+        self._schedule(dt_util.now())
+
+    @callback
     def async_stop(self) -> None:
-        """Detach listeners and cancel coordinator-owned reconciliation work."""
-        self._started = False
+        """Detach listeners and cancel coordinator-owned work."""
+        self._started = self._ready = False
         self._stopped = True
+        self._requested = None
+        if self._retry:
+            self._retry()
+            self._retry = None
         for unsubscribe in self._unsubscribers:
             unsubscribe()
         self._unsubscribers.clear()
         for task in tuple(self._tasks):
             task.cancel()
-        self._tasks.clear()
+
+    async def async_clear_history(self) -> None:
+        """Explicit admin erase only. The collection has already been cleared."""
+        async with self._lock:
+            empty = DeliveryState({})
+            try:
+                await self._storage.async_save(empty)
+            except Exception as err:
+                self._failed_check(err)
+                raise
+            self._state = empty
+            self._loaded = True
+            self._failed = self._truncated = self._dirty = False
+            if self._retry:
+                self._retry()
+                self._retry = None
+            ir.async_delete_issue(self._hass, DOMAIN, "invalid_history")
+            ir.async_delete_issue(self._hass, DOMAIN, "reminder_storage")
+            async_dispatcher_send(self._hass, SIGNAL_STATUS)
+
+    async def async_shutdown(self) -> None:
+        """Join outstanding I/O before a replacement ledger reader can start."""
+        tasks = tuple(self._tasks)
+        self.async_stop()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
 
     @callback
-    def _schedule_reconcile(self, target_date: date) -> None:
-        """Schedule one coordinator-owned reconciliation task."""
-        if self._stopped or not self._started:
+    def _failed_check(self, err: Exception) -> None:
+        """Keep the last checkpoint and retry without requiring another restart."""
+        if self._stopped:
+            return
+        if not self._failed:
+            _LOGGER.error(
+                "Annual Events could not finish checking reminders (%s). Retrying in 60s",
+                type(err).__name__,
+            )
+            self._failed = True
+            ir.async_create_issue(
+                self._hass,
+                DOMAIN,
+                "reminder_storage",
+                is_fixable=False,
+                severity=ir.IssueSeverity.ERROR,
+                translation_key="reminder_storage",
+            )
+            async_dispatcher_send(self._hass, SIGNAL_STATUS)
+        if not self._retry:
+            self._retry = async_call_later(self._hass, 60, self._retry_check)
+
+    @callback
+    def _retry_check(self, _when: datetime) -> None:
+        self._retry = None
+        self._schedule(dt_util.now())
+
+    @callback
+    def _schedule(self, now: datetime) -> None:
+        if not self._ready or self._stopped:
+            return
+        self._requested = now
+        if any(not task.done() for task in self._tasks):
             return
         task = self._hass.async_create_task(
-            self.async_reconcile(target_date), "annual_events_reconcile_deliveries"
+            self._async_work(), "annual_events_reconcile_deliveries"
         )
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
 
+    async def _async_work(self) -> None:
+        """Coalesce bursts of edits but always rescan for edits during a write."""
+        while self._requested is not None and not self._stopped:
+            now, self._requested = self._requested, None
+            try:
+                await self._async_check(now)
+            except Exception as err:
+                self._failed_check(err)
+                return
+
     @callback
     def _events_updated(self) -> None:
-        """Catch up a newly relevant edited occurrence after trigger time."""
         now = dt_util.now()
         if now.time() >= self.trigger_time:
-            self._schedule_reconcile(now.date())
+            self._schedule(now)
 
     @callback
     def _time_changed(self, now: datetime) -> None:
-        """Schedule the daily local-date reconciliation."""
-        self._schedule_reconcile(dt_util.as_local(now).date())
+        self._schedule(dt_util.as_local(now))
 
-    async def _async_startup_reconcile(self, now: datetime) -> None:
-        """Catch up completed trigger dates without replaying unbounded history."""
+    @callback
+    def _check_clock(self, now: datetime) -> None:
+        local = dt_util.as_local(now)
+        if (
+            not self._failed
+            and local.time() >= self.trigger_time
+            and self._state.last_reconciled_date != local.date()
+        ):
+            self._schedule(local)
+
+    async def _async_check(self, now: datetime) -> None:
+        before = self.status
+        try:
+            async with self._lock:
+                if self._stopped:
+                    return
+                await self._async_load()
+                if self._dirty:
+                    await self._async_save_state()
+                await self._async_flush_pending()
+                await self._async_prune(now.date())
+                await self._async_due_dates(now)
+        except (HomeAssistantError, OSError, ValueError, KeyError, TypeError) as err:
+            self._failed_check(err)
+            return
+        if self._retry:
+            self._retry()
+            self._retry = None
+        self._failed = False
+        ir.async_delete_issue(self._hass, DOMAIN, "reminder_storage")
+        if before != self.status:
+            async_dispatcher_send(self._hass, SIGNAL_STATUS)
+
+    async def _async_due_dates(self, now: datetime) -> None:
+        """Process contiguous days on startup, daily wake, retry and edit."""
         today = now.date()
         after_trigger = now.time() >= self.trigger_time
         due_through = today if after_trigger else today - timedelta(days=1)
-
-        if self._last_reconciled_date is None:
-            if after_trigger:
-                await self.async_reconcile(today)
-            else:
-                self._last_reconciled_date = due_through
-                try:
-                    await self._async_save_state()
-                except Exception:
-                    self._last_reconciled_date = None
-                    raise
-            return
-
-        reconciled_today = False
-        start = self._last_reconciled_date + timedelta(days=1)
-        if start <= due_through:
-            earliest = due_through - timedelta(days=MAX_PROACTIVE_CATCHUP_DAYS - 1)
-            if start < earliest:
-                _LOGGER.warning(
-                    "Annual Events proactive catch-up is limited to %d days; dates before %s "
-                    "will not be replayed",
-                    MAX_PROACTIVE_CATCHUP_DAYS,
-                    earliest.isoformat(),
-                )
-                start = earliest
-            target = start
-            while target <= due_through:
-                await self.async_reconcile(target)
-                reconciled_today = reconciled_today or target == today
-                target += timedelta(days=1)
-
-        # Re-run today's due set after a restart/reload even if it was already checkpointed.
-        # The delivery ledger makes this idempotent and it closes the race where an event edit
-        # was queued immediately before the previous coordinator stopped.
-        if after_trigger and not reconciled_today:
-            await self.async_reconcile(today)
+        if self._state.last_reconciled_date is None:
+            await self._async_mark_reconciled(today - timedelta(days=1))
+        checkpoint = self._state.last_reconciled_date
+        assert checkpoint is not None
+        first = min(checkpoint, due_through) + timedelta(days=1)
+        earliest = due_through - timedelta(days=MAX_PROACTIVE_CATCHUP_DAYS - 1)
+        if first < earliest:
+            self._truncated = True
+            _LOGGER.warning("Annual Events catch-up cannot replay dates before %s", earliest)
+            first = earliest
+        # A same-day restart or edit can introduce a new due event. A stable key
+        # suppresses repeats even if the local clock turned back an hour.
+        if after_trigger and first > today:
+            first = today
+        while first <= due_through and not self._stopped:
+            await self._async_reconcile_date(first)
+            first += timedelta(days=1)
 
     async def _async_save_state(self) -> None:
-        """Persist the current delivery ledger, outbox and reconciliation checkpoint."""
+        """The storage worker must never observe subsequent in-memory changes."""
+        state = self._state
         await self._storage.async_save(
-            DeliveryState(
-                dict(self._deliveries),
-                self._last_reconciled_date,
-                {key: dict(value) for key, value in self._pending.items()},
-            )
+            DeliveryState(dict(state.deliveries), state.last_reconciled_date, dict(state.pending))
         )
+        self._dirty = False
+        if self._stopped:
+            raise asyncio.CancelledError
 
     @staticmethod
     def _delivery_key(
@@ -327,148 +461,161 @@ class ProactiveEventCoordinator:
         suffix = str(advance_days) if advance_days is not None else "-"
         return f"{occurrence.event_id}|{occurrence.occurrence_date.isoformat()}|{trigger}|{suffix}"
 
-    def _effective_settings(
-        self, event: AnnualEvent, global_days: tuple[int, ...], global_day_of: bool
-    ) -> tuple[tuple[int, ...], bool]:
-        if event.proactive_mode == PROACTIVE_MODE_OFF:
-            return (), False
-        if event.proactive_mode == PROACTIVE_MODE_CUSTOM:
-            return event.proactive_advance_days, event.proactive_day_of
-        return global_days, global_day_of
-
     async def _async_prune(self, today: date) -> None:
-        cutoff = today - timedelta(days=DELIVERY_RETENTION_DAYS)
-        pruned = {
-            key: delivered_on
-            for key, delivered_on in self._deliveries.items()
-            if date.fromisoformat(delivered_on) >= cutoff
-        }
-        if len(pruned) > MAX_DELIVERY_LEDGER_ENTRIES:
-            newest = sorted(pruned.items(), key=lambda item: (item[1], item[0]))[
-                -MAX_DELIVERY_LEDGER_ENTRIES:
-            ]
-            pruned = dict(newest)
-        if pruned != self._deliveries:
-            self._deliveries = pruned
+        """Always keep every key that a bounded catch-up could replay."""
+        cutoff = (today - timedelta(days=DELIVERY_RETENTION_DAYS)).isoformat()
+        protected = (today - timedelta(days=MAX_PROACTIVE_CATCHUP_DAYS)).isoformat()
+        keep: dict[str, str] = {}
+        older: list[tuple[str, str]] = []
+        for key, day in self._state.deliveries.items():
+            if day >= protected:
+                keep[key] = day
+            elif day >= cutoff:
+                older.append((key, day))
+        capacity = max(0, MAX_DELIVERY_LEDGER_ENTRIES - len(keep))
+        keep.update(sorted(older, key=lambda row: row[1], reverse=True)[:capacity])
+        if len(keep) < len(self._state.deliveries):
+            self._state.deliveries = keep
+            self._dirty = True
             await self._async_save_state()
 
-    async def _async_fire_pending(self, key: str) -> None:
-        """Fire one persisted outbox item and then mark it delivered."""
-        pending = self._pending[key]
-        payload = dict(cast(dict[str, Any], pending["payload"]))
-        delivered_on = cast(str, pending["delivered_on"])
-        self._hass.bus.async_fire(EVENT_OCCURRENCE, payload)
+    def _matches(self, event: AnnualEvent, days: int) -> bool:
+        if not event.enabled or event.proactive_mode == PROACTIVE_MODE_OFF:
+            return False
+        if event.proactive_mode == PROACTIVE_MODE_CUSTOM:
+            return days in event.proactive_advance_days if days else event.proactive_day_of
+        if days:
+            return days in self._advance_days
+        return bool(self._entry.options.get(CONF_EMIT_DAY_OF, DEFAULT_EMIT_DAY_OF))
 
-        self._pending.pop(key)
-        self._deliveries[key] = delivered_on
+    def _current_payload(
+        self, key: str, scheduled: date, occurrence_day: date, event_id: str
+    ) -> dict[str, Any] | None:
+        """Revalidate persisted work after every await, including restart."""
+        if key in self._state.deliveries:
+            return None
+        try:
+            event = self._manager.async_get_event(event_id)
+        except EventNotFoundError:
+            return None
+        offset = (occurrence_day - scheduled).days
+        if not self._matches(event, offset):
+            return None
+        occurrence = next(
+            iter_occurrences((event,), occurrence_day, occurrence_day, get_policy(self._hass)), None
+        )
+        trigger = "advance" if offset else "today"
+        if not occurrence or self._delivery_key(occurrence, trigger, offset or None) != key:
+            return None
+        payload = occurrence.to_dict(relative_to=scheduled)
+        payload["trigger"] = trigger
+        if offset:
+            payload["advance_days"] = offset
+        return payload
+
+    async def _async_flush_pending(self) -> None:
+        """No yield between re-reading the event and dispatching it.
+
+        Keep dispatched keys in memory if their final acknowledgement fails.
+        A crash in this window can still cause at-least-once delivery.
+        """
+        state = self._state
+        if not state.pending:
+            return
+        actual = dt_util.now().date()
+        mode = self._entry.options.get(CONF_EXPIRED_REMINDERS, DEFAULT_EXPIRED_REMINDERS)
+        summaries: dict[str, list[str]] = {}
+        for key, row in tuple(state.pending.items()):
+            scheduled = date.fromisoformat(row["delivered_on"])
+            day = date.fromisoformat(row["payload"]["occurrence_date"])
+            payload = self._current_payload(key, scheduled, day, row["payload"]["event_id"])
+            if payload is None:
+                del state.pending[key]
+                continue
+            remaining = (day - actual).days
+            expired = remaining < 0 or (remaining == 0 and payload["trigger"] == "advance")
+            if expired and mode == "summary":
+                summaries.setdefault(scheduled.isoformat(), []).append(key)
+                continue
+            if not expired or mode != "skip":
+                self._hass.bus.async_fire(
+                    EVENT_OCCURRENCE,
+                    {
+                        **payload,
+                        "delivery_id": key,
+                        "scheduled_for": scheduled.isoformat(),
+                        "days_remaining": remaining,
+                        "is_catch_up": scheduled < actual,
+                    },
+                )
+            del state.pending[key]
+            state.deliveries[key] = scheduled.isoformat()
+        for day_string, keys in summaries.items():
+            self._hass.bus.async_fire(
+                EVENT_CATCH_UP,
+                {
+                    "scheduled_for": day_string,
+                    "expired_count": len(keys),
+                    "delivery_id": f"summary|{day_string}",
+                },
+            )
+            for key in keys:
+                del state.pending[key]
+                state.deliveries[key] = day_string
+        self._dirty = True
+        await self._async_save_state()
+
+    async def _async_mark_reconciled(self, day: date) -> None:
+        previous = self._state.last_reconciled_date
+        if previous is not None and day <= previous:
+            return
+        self._state.last_reconciled_date = day
         try:
             await self._async_save_state()
-        except Exception:
-            self._deliveries.pop(key, None)
-            self._pending[key] = pending
+        except BaseException:
+            self._state.last_reconciled_date = previous
             raise
 
-    async def _async_replay_pending(self) -> None:
-        """Replay persisted deliveries whose final delivered marker was never saved."""
-        for key in sorted(self._pending):
-            if key in self._deliveries:
-                self._pending.pop(key, None)
-                await self._async_save_state()
+    async def _async_reconcile_date(self, scheduled: date) -> None:
+        """One pass over eligible occurrences, independent of the number of offsets."""
+        until = scheduled + timedelta(days=MAX_ADVANCE_NOTICE_DAYS)
+        events = self._manager.async_list_events()
+        candidates: list[tuple[int, EventOccurrence]] = []
+        for occurrence in iter_occurrences(events, scheduled, until, get_policy(self._hass)):
+            offset = (occurrence.occurrence_date - scheduled).days
+            if self._matches(self._manager.async_get_event(occurrence.event_id), offset):
+                candidates.append((offset, occurrence))
+        # Events are already ordered by normalized name and ID. Stable sort
+        # keeps this order within each notice period. Queue a day atomically.
+        pending: dict[str, dict[str, Any]] = {}
+        for offset, occurrence in sorted(candidates, key=lambda item: -item[0]):
+            trigger = "advance" if offset else "today"
+            key = self._delivery_key(occurrence, trigger, offset or None)
+            if key in self._state.deliveries:
                 continue
-            await self._async_fire_pending(key)
-
-    async def _async_emit_once(
-        self,
-        occurrence: EventOccurrence,
-        *,
-        today: date,
-        trigger: str,
-        advance_days: int | None = None,
-    ) -> None:
-        key = self._delivery_key(occurrence, trigger, advance_days)
-        if key in self._deliveries:
-            return
-        if key not in self._pending:
-            payload = occurrence.to_dict(relative_to=today)
+            payload = occurrence.to_dict(relative_to=scheduled)
             payload["trigger"] = trigger
-            if advance_days is not None:
-                payload["advance_days"] = advance_days
-            self._pending[key] = {
-                "delivered_on": today.isoformat(),
-                "payload": payload,
-            }
+            if offset:
+                payload["advance_days"] = offset
+            pending[key] = {"delivered_on": scheduled.isoformat(), "payload": payload}
+        if pending:
+            self._state.pending.update(pending)
             try:
                 await self._async_save_state()
-            except Exception:
-                self._pending.pop(key, None)
+            except BaseException:
+                for key in pending:
+                    self._state.pending.pop(key, None)
                 raise
-        await self._async_fire_pending(key)
-
-    async def _async_mark_reconciled(self, target_date: date) -> None:
-        """Advance the checkpoint only after the full date reconciles successfully."""
-        if self._last_reconciled_date is not None and target_date <= self._last_reconciled_date:
-            return
-        previous = self._last_reconciled_date
-        self._last_reconciled_date = target_date
-        try:
-            await self._async_save_state()
-        except Exception:
-            self._last_reconciled_date = previous
-            raise
+            await self._async_flush_pending()
+        await self._async_mark_reconciled(scheduled)
 
     async def async_reconcile(self, today: date | None = None) -> None:
-        """Emit all logical notifications due for one local calendar date."""
-        today = today or dt_util.now().date()
-        if self._stopped:
-            return
+        """Manually reconcile a single due date, serialized with scheduled checks."""
         async with self._lock:
-            if self._stopped:
+            if self._stopped or (self._started and not self._ready):
                 return
-            await self._async_prune(today)
-            policy = get_policy(self._hass)
-            global_days = get_advance_notice_days(self._entry)
-            global_day_of = bool(self._entry.options.get(CONF_EMIT_DAY_OF, DEFAULT_EMIT_DAY_OF))
-            enabled_events = [event for event in self._manager.async_list_events() if event.enabled]
-            advance_days = set(global_days)
-            for event in enabled_events:
-                if event.proactive_mode == PROACTIVE_MODE_CUSTOM:
-                    advance_days.update(event.proactive_advance_days)
-
-            for days in sorted(advance_days, reverse=True):
-                advance_date = today + timedelta(days=days)
-                occurrences = self._manager.async_get_occurrences_between(
-                    advance_date,
-                    advance_date,
-                    policy=policy,
-                    enabled_only=True,
-                )
-                for occurrence in occurrences:
-                    event = self._manager.async_get_event(occurrence.event_id)
-                    effective_days, _ = self._effective_settings(event, global_days, global_day_of)
-                    if days not in effective_days:
-                        continue
-                    await self._async_emit_once(
-                        occurrence,
-                        today=today,
-                        trigger="advance",
-                        advance_days=days,
-                    )
-
-            current = self._manager.async_get_occurrences_between(
-                today,
-                today,
-                policy=policy,
-                enabled_only=True,
-            )
-            for occurrence in current:
-                event = self._manager.async_get_event(occurrence.event_id)
-                _, emit_day_of = self._effective_settings(event, global_days, global_day_of)
-                if not emit_day_of:
-                    continue
-                await self._async_emit_once(
-                    occurrence,
-                    today=today,
-                    trigger="today",
-                )
-
-            await self._async_mark_reconciled(today)
+            await self._async_load()
+            if self._dirty:
+                await self._async_save_state()
+            await self._async_flush_pending()
+            await self._async_reconcile_date(today or dt_util.now().date())

@@ -15,7 +15,9 @@ async def async_get_config_entry_diagnostics(
     hass: HomeAssistant, entry: ConfigEntry[AnnualEventsManager]
 ) -> dict[str, Any]:
     """Return aggregate metadata without personal event content."""
+    coordinator = entry.runtime_data.coordinator
     return {
+        "reminders": coordinator.status if coordinator else None,
         "integration_version": VERSION,
         "storage_schema_version": STORAGE_VERSION,
         "options": dict(entry.options),
