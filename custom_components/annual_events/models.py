@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping
-from dataclasses import asdict, dataclass, replace
+from dataclasses import dataclass, fields, replace
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
@@ -111,7 +111,7 @@ def _validate_components(month: Any, day: Any, year: Any) -> tuple[int, int, int
     try:
         validation_year = year if year is not None else (2000 if month == 2 and day == 29 else 2001)
         date(validation_year, month, day)
-    except ValueError as err:
+    except (ValueError, OverflowError) as err:
         raise EventValidationError("day is not valid for the selected month") from err
     return month, day, year
 
@@ -247,7 +247,9 @@ class AnnualEvent:
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize to a JSON-safe dictionary."""
-        result = asdict(self)
+        # All fields are immutable scalars or tuples. A deep copy of every row
+        # on each save is unnecessary. Only the two arrays need fresh lists.
+        result = {key: getattr(self, key) for key in _EVENT_FIELDS}
         result["aliases"] = list(self.aliases)
         result["proactive_advance_days"] = list(self.proactive_advance_days)
         return result
@@ -255,6 +257,9 @@ class AnnualEvent:
     def with_timestamps(self, *, created_at: str, updated_at: str) -> AnnualEvent:
         """Replace timestamps, primarily for deterministic tests."""
         return replace(self, created_at=created_at, updated_at=updated_at)
+
+
+_EVENT_FIELDS = tuple(field.name for field in fields(AnnualEvent))
 
 
 @dataclass(frozen=True, slots=True)

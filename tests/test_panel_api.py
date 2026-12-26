@@ -274,12 +274,22 @@ async def test_export_import_preview_bulk_and_conflict(hass, hass_ws_client):
     assert all(row.share_with_assist for row in manager.async_list_events())
 
 
-async def test_confirmed_erase_and_reload(hass, hass_ws_client, hass_storage, freezer):
-    client = await hass_ws_client(hass)
+async def authenticated_client(hass, hass_ws_client, hass_admin_user):
+    """Issue a test token at the simulated time, after Core has registered its HTTP routes."""
+    refresh = await hass.auth.async_create_refresh_token(
+        hass_admin_user, client_id="https://example.com/"
+    )
+    return await hass_ws_client(hass, hass.auth.async_create_access_token(refresh))
+
+
+async def test_confirmed_erase_and_reload(
+    hass, hass_ws_client, hass_storage, freezer, hass_admin_user
+):
     freezer.move_to("2026-08-07 18:00:00+00:00")
     entry = MockConfigEntry(domain=DOMAIN, data={}, options={})
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
+    client = await authenticated_client(hass, hass_ws_client, hass_admin_user)
     previous = entry.runtime_data.revision
     event = await entry.runtime_data.async_create_event(event_data())
     await hass.async_block_till_done()
@@ -297,13 +307,13 @@ async def test_confirmed_erase_and_reload(hass, hass_ws_client, hass_storage, fr
     assert not entry.runtime_data.async_list_events()
 
 
-async def test_subscription_and_midnight_refresh(hass, hass_ws_client, freezer):
-    client = await hass_ws_client(hass)
+async def test_subscription_and_midnight_refresh(hass, hass_ws_client, freezer, hass_admin_user):
     await hass.config.async_set_time_zone("Europe/Dublin")
     freezer.move_to("2026-12-30 23:59:54+00:00")
     entry = MockConfigEntry(domain=DOMAIN, data={}, options={})
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
+    client = await authenticated_client(hass, hass_ws_client, hass_admin_user)
     await entry.runtime_data.async_create_event(event_data(month=12, day=31))
     await hass.async_block_till_done()
     assert (await request(client, "overview"))["upcoming"]["total"] == 1
@@ -321,3 +331,66 @@ async def test_subscription_and_midnight_refresh(hass, hass_ws_client, freezer):
     assert (await client.receive_json())["success"]
     async_dispatcher_send(hass, SIGNAL_UPDATED)
     assert (await request(client, "overview"))["today"]["total"] == 1
+
+
+async def test_time_zone_change_refreshes_date_order_and_sensors(hass, freezer):
+    """Changing the HA time zone must invalidate the date without another edit."""
+    await hass.config.async_set_time_zone("Europe/Dublin")
+    freezer.move_to("2026-08-03 00:30:00+00:00")
+    entry = MockConfigEntry(domain=DOMAIN, data={}, options={"trigger_time": "23:00:00"})
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    original = entry.runtime_data
+    await original.async_create_event(event_data(name="Local day", day=2))
+    await original.async_create_event(event_data(name="Dublin day", day=3))
+    await hass.async_block_till_done()
+    assert hass.states.get("sensor.next_annual_event_name").state == "Dublin day"
+    await hass.config.async_update(time_zone="America/Los_Angeles")
+    await hass.async_block_till_done()
+    assert entry.runtime_data is not original and not original.available
+    assert hass.states.get("sensor.next_annual_event_name").state == "Local day"
+    assert hass.states.get("sensor.next_annual_event").attributes["days_until"] == 0
+
+
+async def test_order_filter_permissions_and_cache_invalidation(hass, hass_ws_client, freezer):
+    client, manager = await setup_websocket(hass, hass_ws_client)
+    freezer.move_to("2026-08-01 18:00:00+00:00")
+    hidden = await manager.async_create_event(
+        event_data(name="Alpha", day=1, enabled=False, category="Hidden club", aliases=["Find"])
+    )
+    await manager.async_create_event(event_data(name="Alpha Find", day=2))
+    beta = await manager.async_create_event(event_data(name="Beta Find", day=1))
+    assert manager.visible_metadata(admin=True)[0] == 3
+    count, categories = manager.visible_metadata(admin=False)
+    assert count == 2 and "Hidden club" not in categories
+    assert (await request(client, "overview"))["today"]["total"] == 1
+
+    async def names(**kwargs):
+        return [r["name"] for r in (await request(client, "list", **kwargs))["events"]]
+
+    assert await names(search="Find") == ["Alpha", "Beta Find", "Alpha Find"]
+    assert await names(sort="relevance", search="Find") == ["Alpha", "Alpha Find", "Beta Find"]
+    assert await names(sort="name", search="Find", direction="desc") == [
+        "Beta Find",
+        "Alpha Find",
+        "Alpha",
+    ]
+    assert await names(sort="name", offset=1, limit=1) == ["Alpha Find"]
+    assert await names(sort="next_occurrence", direction="desc") == [
+        "Alpha Find",
+        "Beta Find",
+        "Alpha",
+    ]
+    assert await names() == ["Alpha", "Beta Find", "Alpha Find"]
+    await manager.async_update_event(hidden.id, {"enabled": True})
+    await manager.async_update_event(beta.id, {"day": 3, "name": "New"})
+    assert await names() == ["Alpha", "Alpha Find", "New"]
+    assert "Hidden club" in manager.visible_metadata(admin=False)[1]
+    result = await request(client, "overview")
+    assert result["today"]["occurrences"][0]["name"] == "Alpha"
+    assert result["upcoming"]["total"] == 2
+    freezer.move_to("2026-08-02 18:00:00+00:00")
+    assert await names() == ["Alpha Find", "New", "Alpha"]
+    assert (await request(client, "overview"))["today"]["occurrences"][0]["name"] == "Alpha Find"
+    await manager.async_delete_event(hidden.id)
+    assert "Hidden club" not in manager.visible_metadata(admin=True)[1]

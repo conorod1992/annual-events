@@ -144,3 +144,42 @@ async def test_action_and_model_reject_unrepresentable_values(hass):
             await hass.services.async_call(
                 DOMAIN, "create_event", event_data(**fields), blocking=True, return_response=True
             )
+
+
+async def test_cached_previews_match_uncapped_calendar_for_each_policy(manager):
+    leap = await manager.async_create_event(event_data(name="Leap", day=29, month=2))
+    await manager.async_create_event(event_data(name="Year end", day=31, month=12))
+    today = date(2027, 2, 28)
+    for policy in LeapDayPolicy:
+        for days in (0, 1, 365, 366, 3660):
+            expected = occurrences_between(
+                manager.async_list_events(), today, today + timedelta(days=days), policy
+            )
+            present, future = manager.overview(today, days, policy)
+            assert (
+                present.total + future.total
+                == manager.count_upcoming(today, days, policy)
+                == len(expected)
+            )
+            assert (
+                list(present.occurrences) == [e for e in expected if e.occurrence_date == today][:8]
+            )
+            assert (
+                list(future.occurrences) == [e for e in expected if e.occurrence_date > today][:8]
+            )
+            assert manager.overview(today, days, policy)[0] is present
+    before = manager.async_list_events()
+    before.clear()
+    assert len(manager.async_list_events()) == 2
+    await manager.async_delete_event(leap.id)
+    assert not manager.overview(today, 1, LeapDayPolicy.FEB_28)[0].total
+
+
+def test_serialized_arrays_are_independent_and_large_invalid_days_are_rejected():
+    event = AnnualEvent.create(event_data(proactive_advance_days=[7]))
+    data = event.to_dict()
+    data["aliases"].clear()
+    data["proactive_advance_days"].append(9)
+    assert event.aliases == ("Mam",) and event.proactive_advance_days == (7,)
+    with pytest.raises(EventValidationError):
+        AnnualEvent.create(event_data(day=10**100))

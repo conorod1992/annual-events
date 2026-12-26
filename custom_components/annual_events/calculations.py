@@ -171,17 +171,19 @@ def search_events(
     *,
     include_notes: bool = True,
     include_aliases: bool = True,
+    rank: bool = True,
 ) -> list[AnnualEvent]:
     """Search records with exact, alias, prefix and substring ranking."""
     needle = normalize_text(query)
     ranked = [
-        (rank, event)
+        (score, event)
         for event in events
         if (
-            rank := _search_rank(
+            score := _search_rank(
                 event, needle, include_notes=include_notes, include_aliases=include_aliases
             )
         )
     ]
-    ranked.sort(key=lambda item: item[0])
+    if rank:
+        ranked.sort(key=lambda item: item[0])
     return [event for _, event in ranked[:limit]]

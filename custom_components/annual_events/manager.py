@@ -5,8 +5,10 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
 from datetime import date, timedelta
+from heapq import nsmallest
 from typing import TYPE_CHECKING, Any, Protocol
 from uuid import uuid4
 
@@ -58,6 +60,14 @@ class StorageProtocol(Protocol):
     async def async_save(self, records: list[dict[str, Any]]) -> None: ...
 
 
+@dataclass(frozen=True, slots=True)
+class OccurrencePreview:
+    """An exact count plus a bounded, ordered preview for the panel."""
+
+    total: int
+    occurrences: tuple[EventOccurrence, ...]
+
+
 class AnnualEventsManager:
     """Own the collection and make mutations atomic."""
 
@@ -74,6 +84,10 @@ class AnnualEventsManager:
         self._next_by_id: dict[str, EventOccurrence] = {}
         self._next_by_importance: dict[bool, EventOccurrence | None] = {}
         self._counts: dict[int, int] = {}
+        self._name_order: tuple[AnnualEvent, ...] | None = None
+        self._date_order: tuple[AnnualEvent, ...] | None = None
+        self._visible: dict[bool, tuple[int, tuple[str, ...]]] = {}
+        self._overview: dict[int, tuple[OccurrencePreview, OccurrencePreview]] = {}
 
     async def async_load(self) -> None:
         """Load valid stored events while protecting malformed records from overwrite."""
@@ -128,10 +142,17 @@ class AnnualEventsManager:
     def _publish(self, snapshot: dict[str, AnnualEvent]) -> None:
         self._events = snapshot
         self.revision = uuid4().hex
+        self._name_order = None
+        self._visible.clear()
         self._cache_date = None
+        self._reset_dates()
+
+    def _reset_dates(self) -> None:
+        self._date_order = None
         self._next_by_id.clear()
         self._next_by_importance.clear()
         self._counts.clear()
+        self._overview.clear()
 
     async def _commit(self, snapshot: dict[str, AnnualEvent]) -> None:
         """Readers continue to see the last committed snapshot throughout I/O."""
@@ -244,7 +265,36 @@ class AnnualEventsManager:
 
     def async_list_events(self) -> list[AnnualEvent]:
         """Return a deterministic immutable-record snapshot."""
-        return sorted(self._events.values(), key=lambda item: (normalize_text(item.name), item.id))
+        if self._name_order is None:
+            self._name_order = tuple(
+                sorted(self._events.values(), key=lambda item: (normalize_text(item.name), item.id))
+            )
+        return list(self._name_order)
+
+    def visible_metadata(self, *, admin: bool) -> tuple[int, tuple[str, ...]]:
+        """Compute category labels once per permission level and revision."""
+        if admin not in self._visible:
+            categories = {category_key(label): label for label in BUILT_IN_CATEGORIES}
+            count = 0
+            for event in self.async_list_events():
+                if admin or event.enabled:
+                    count += 1
+                    if event.category:
+                        categories.setdefault(category_key(event.category), event.category)
+            self._visible[admin] = count, tuple(categories.values())
+        return self._visible[admin]
+
+    def _ordered(self, next_first: tuple[date, LeapDayPolicy] | None) -> list[AnnualEvent]:
+        if next_first is None:
+            return self.async_list_events()
+        today, policy = next_first
+        self._select_cache(today, policy)
+        if self._date_order is None:
+            # Stable sort keeps normalized name and ID as the tie-breakers.
+            events = self.async_list_events()
+            events.sort(key=lambda e: self.next_for_event(e, today, policy).occurrence_date)
+            self._date_order = tuple(events)
+        return list(self._date_order)
 
     def async_search_events(
         self,
@@ -258,25 +308,36 @@ class AnnualEventsManager:
         include_notes: bool = True,
         include_aliases: bool = True,
         assist_only: bool = False,
+        next_first: tuple[date, LeapDayPolicy] | None = None,
     ) -> list[AnnualEvent]:
-        """Search records after applying collection filters."""
+        """Filter cached order, or rank search matches when a query is supplied."""
         key = category_key(category)
+        records = self._ordered(next_first)
+        if (
+            not query
+            and not assist_only
+            and all(value is None for value in (category, enabled, important, expose_entity))
+        ):
+            return records if limit is None else records[:limit]
         events = [
             event
-            for event in self._events.values()
+            for event in records
             if (category is None or category_key(event.category) == key)
             and (not assist_only or (event.enabled and event.share_with_assist))
             and (enabled is None or event.enabled is enabled)
             and (important is None or event.important is important)
             and (expose_entity is None or event.expose_entity is expose_entity)
         ]
-        return search_events(
-            events,
-            query,
-            len(events) if limit is None else limit,
-            include_notes=include_notes,
-            include_aliases=include_aliases,
-        )
+        if query:
+            events = search_events(
+                events,
+                query,
+                len(events),
+                include_notes=include_notes,
+                include_aliases=include_aliases,
+                rank=next_first is None,
+            )
+        return events if limit is None else events[:limit]
 
     def async_get_upcoming(
         self,
@@ -330,9 +391,35 @@ class AnnualEventsManager:
     def _select_cache(self, today: date, policy: LeapDayPolicy) -> None:
         if self._cache_date != (today, policy):
             self._cache_date = today, policy
-            self._next_by_id.clear()
-            self._next_by_importance.clear()
-            self._counts.clear()
+            self._reset_dates()
+
+    def _preview(self, start: date, end: date, policy: LeapDayPolicy) -> OccurrencePreview:
+        total = 0
+
+        def counted() -> Iterator[EventOccurrence]:
+            nonlocal total
+            for occurrence in iter_occurrences(self._events.values(), start, end, policy):
+                total += 1
+                yield occurrence
+
+        preview = nsmallest(8, counted(), key=occurrence_sort_key)
+        return OccurrencePreview(total, tuple(preview))
+
+    def overview(
+        self, today: date, days: int, policy: LeapDayPolicy
+    ) -> tuple[OccurrencePreview, OccurrencePreview]:
+        """Reuse the two independent previews while users type or change pages."""
+        self._select_cache(today, policy)
+        if days not in self._overview:
+            present = self._preview(today, today, policy)
+            future = (
+                self._preview(today + timedelta(days=1), today + timedelta(days=days), policy)
+                if days
+                else OccurrencePreview(0, ())
+            )
+            self._overview[days] = present, future
+            self._counts[days] = present.total + future.total
+        return self._overview[days]
 
     def count_upcoming(self, today: date, days: int, policy: LeapDayPolicy) -> int:
         """Count every occurrence, even above public response limits."""

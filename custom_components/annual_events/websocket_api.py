@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import date, timedelta
 from typing import Any
 
 import voluptuous as vol
@@ -16,9 +16,8 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 
-from .calculations import normalize_text, occurrence_sort_key
+from .calculations import LeapDayPolicy, normalize_text
 from .const import (
-    BUILT_IN_CATEGORIES,
     CONF_ADVANCE_NOTICE_DAYS,
     CONF_EMIT_DAY_OF,
     CONF_EXPIRED_REMINDERS,
@@ -49,8 +48,8 @@ from .helpers import (
     occurrence_page,
     parse_date,
 )
-from .manager import RevisionConflictError
-from .models import AnnualEvent, EventNotFoundError, EventValidationError, category_key
+from .manager import OccurrencePreview, RevisionConflictError
+from .models import AnnualEvent, EventNotFoundError, EventValidationError
 from .schema import CREATE_FIELDS, UPDATE_FIELDS, coerce_integer
 
 _UPDATE_KEYS = {str(marker.schema) for marker in UPDATE_FIELDS}
@@ -71,7 +70,13 @@ def _is_admin(connection: ActiveConnection) -> bool:
     return bool(connection.user and connection.user.is_admin)
 
 
-def _filtered(hass: HomeAssistant, msg: dict[str, Any], admin: bool) -> list[AnnualEvent]:
+def _filtered(
+    hass: HomeAssistant,
+    msg: dict[str, Any],
+    admin: bool,
+    *,
+    next_first: tuple[date, LeapDayPolicy] | None = None,
+) -> list[AnnualEvent]:
     if not admin and msg.get("enabled") is False:
         return []
     return get_manager(hass).async_search_events(
@@ -83,6 +88,7 @@ def _filtered(hass: HomeAssistant, msg: dict[str, Any], admin: bool) -> list[Ann
         expose_entity=msg.get("expose_entity"),
         include_notes=admin,
         include_aliases=admin,
+        next_first=next_first,
     )
 
 
@@ -109,10 +115,10 @@ def websocket_list(hass: HomeAssistant, connection: ActiveConnection, msg: dict[
     """Rank and paginate light records before serializing just the visible rows."""
     admin = _is_admin(connection)
     manager, today, policy = get_manager(hass), local_today(), get_policy(hass)
-    records = _filtered(hass, msg, admin)
-    if msg["sort"] == "next_occurrence":
-        records.sort(key=lambda e: occurrence_sort_key(manager.next_for_event(e, today, policy)))
-    elif msg["sort"] == "name" and msg.get("search"):
+    records = _filtered(
+        hass, msg, admin, next_first=(today, policy) if msg["sort"] == "next_occurrence" else None
+    )
+    if msg["sort"] == "name" and msg.get("search"):
         records.sort(key=lambda e: (normalize_text(e.name), e.id))
     if msg["direction"] == "desc":
         records.reverse()
@@ -317,18 +323,12 @@ def websocket_settings(
     """Return only visible categories, effective defaults and actual capabilities."""
     entry, admin = get_entry(hass), _is_admin(connection)
     manager = entry.runtime_data
-    categories = {category_key(label): label for label in BUILT_IN_CATEGORIES}
-    count = 0
-    for event in manager.async_list_events():
-        if admin or event.enabled:
-            count += 1
-            if event.category:
-                categories.setdefault(category_key(event.category), event.category)
+    count, categories = manager.visible_metadata(admin=admin)
     connection.send_result(
         msg["id"],
         {
             "revision": manager.revision,
-            "categories": list(categories.values()),
+            "categories": list(categories),
             "event_count": count,
             "incomplete": manager.incomplete,
             "options": {
@@ -359,17 +359,23 @@ def websocket_overview(
     entry, today, policy = get_entry(hass), local_today(), get_policy(hass)
     manager = entry.runtime_data
     days = entry.options.get(CONF_UPCOMING_DAYS, DEFAULT_UPCOMING_DAYS)
-    present = manager.async_get_occurrences_between(today, today, policy=policy)
-    future = manager.async_get_occurrences_between(
-        today + timedelta(days=1), today + timedelta(days=days), policy=policy
-    )
+    present, future = manager.overview(today, days, policy)
+
+    def preview(data: OccurrencePreview) -> dict[str, Any]:
+        return {
+            "occurrences": [item.to_dict(relative_to=today) for item in data.occurrences],
+            "count": len(data.occurrences),
+            "total": data.total,
+            "has_more": data.total > len(data.occurrences),
+        }
+
     connection.send_result(
         msg["id"],
         {
             "revision": manager.revision,
             "local_date": today.isoformat(),
-            "today": {**occurrence_page(present, today, 8), "total": len(present)},
-            "upcoming": {**occurrence_page(future, today, 8), "total": len(future)},
+            "today": preview(present),
+            "upcoming": preview(future),
         },
     )
 
