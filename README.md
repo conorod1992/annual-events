@@ -1,271 +1,138 @@
 # Annual Events
 
-Annual Events is a Home Assistant custom integration for dates that come around every year, such as birthdays, anniversaries, pet birthdays, memorials, holidays, work anniversaries, name days, and your own custom events.
+Keep birthdays, anniversaries, memorials, holidays and other yearly dates together in Home Assistant. Add an event once and use its next date in a calendar, dashboard or automation. An original year is optional.
 
-You manage your events from a dedicated **Annual Events** page in Home Assistant. The integration can also show events on a calendar, create sensors for automations and dashboards, and fire Home Assistant events that you can use for reminders.
+Annual Events runs locally. It needs no separate account, cloud service or API key. An automation or a connected assistant can send information to other providers. See [Privacy and storage](#privacy-and-storage).
 
-Everything is stored locally in Home Assistant. Annual Events does not require an account, API key, cloud service, or internet connection.
+**Requirements**
 
-> **Requirements**
->
-> - Home Assistant **2026.7 or newer**
-> - HACS is recommended for installation, but manual installation is also supported.
-> - Optional LLM tools require Home Assistant **2026.8 or newer**.
+Home Assistant 2026.7 or later. Optional Assist tools need 2026.8 or later and a compatible assistant.
 
-## What you can do
+![Annual Events in Home Assistant, showing today's birthday, upcoming dates and the event list](docs/images/annual-events.png)
 
-With Annual Events you can:
+## Upgrading from 1.2.1
 
-- add birthdays, anniversaries, memorials, holidays, pet birthdays, work anniversaries, name days, and custom yearly dates;
-- optionally add the original year, so Home Assistant can calculate ages or anniversary numbers;
-- mark events as important;
-- search, sort, and filter your events from the sidebar;
-- show enabled events on a Home Assistant calendar;
-- see the next event, next important event, and number of upcoming events as sensors;
-- optionally create a separate sensor for an individual event;
-- choose how 29 February events should behave in non-leap years;
-- fire Home Assistant events at one or more configured day offsets before each date and/or on the date itself;
-- override proactive reminder settings for individual events, or turn them off for one event;
-- use Home Assistant actions to create, update, delete, search, and query events;
-- ask supported LLM-based Home Assistant assistants about your annual events.
-
-Annual Events stores its data locally and makes no network requests of its own.
+- Back up Home Assistant before upgrading. Existing IDs and the current entry’s reminder history carry forward. Restart Home Assistant and refresh open browser tabs to load the new panel.
+- **Assist sharing is now opt-in.** To restore access, choose **Select events**, select the records, then **Share with Assist → Apply**. Disabled events stay out of Assist. Update any tool allowlists to use the [new names](#voice-and-llm-access).
+- Read-only users see summaries of enabled records. Administrator notes, aliases, original years and timestamps are absent from general query responses. The individual sensor no longer includes notes. To restore its `original_year` attribute, select **Include original year on this sensor**. Shared ages and anniversary numbers can still reveal a year.
+- For late reminders, `days_until` still means the original notice period. Use `days_remaining` for the countdown on the day of delivery. The default replays missed reminders as before. [Choose a different catch-up policy](#reminder-automations) to avoid expired notices.
 
 ## Installation
 
 ### HACS
 
-Annual Events is a custom repository, so you need to add its GitHub repository to HACS before it will appear in the HACS integration list.
-
-1. Open **HACS** in Home Assistant.
-2. Open the HACS menu and choose **Custom repositories**.
-3. Enter:
-
-   `https://github.com/conorod1992/annual-events`
-
-4. Choose **Integration** as the repository type.
-5. Add the repository.
-6. Find **Annual Events** in HACS and install it.
-7. Restart Home Assistant.
-
-You do **not** need to add a Lovelace resource or install a separate frontend.
+1. Open **HACS → Custom repositories**.
+2. Enter `https://github.com/conorod1992/annual-events` and choose **Integration**.
+3. Add the repository, find **Annual Events** and install it.
+4. Restart Home Assistant.
 
 ### Manual installation
 
 1. Download or clone this repository.
-2. Copy the `annual_events` folder from `custom_components` into your Home Assistant `custom_components` directory.
-
-Your final folder should look like:
-
-```text
-config/
-└── custom_components/
-    └── annual_events/
-        ├── __init__.py
-        ├── manifest.json
-        └── ...
-```
-
+2. Copy the entire `custom_components/annual_events` folder, including `frontend` and `translations`, to `config/custom_components/annual_events`.
 3. Restart Home Assistant.
 
-## Set up Annual Events
+### Set up Annual Events
 
-After installing and restarting Home Assistant:
-
-1. Go to **Settings → Devices & services**.
-2. Select **Add integration**.
-3. Search for **Annual Events**.
-4. Complete the setup.
-
-Annual Events uses one integration entry for your whole collection of yearly events, so you only need to add the integration once.
-
-After setup, open **Annual Events** from the Home Assistant sidebar.
+Go to **Settings → Devices & services → Add integration**, select **Annual Events** and complete setup. One integration entry manages the whole collection. Open **Annual Events** from the sidebar. The panel loads automatically.
 
 ## Adding and managing events
 
-The Annual Events sidebar page is the main place to manage your dates.
+1. Choose **Add event**. Enter a name, month and day. Names can have up to 120 characters. Enter an optional year from 1 through 9999 to calculate age or years elapsed. The calendar needs a following day, so 31 December 9999 is excluded.
+2. Choose a category or type a new one. Built-ins include Birthday, Anniversary, Pet, Memorial, Holiday, Work, Name day and Custom. A custom label can use up to 64 letters, digits, spaces, underscores or hyphens and must start with a letter, digit or underscore.
+3. Choose a reminder schedule and visibility. Select **Save**. To get a phone notification, [set up an automation](#reminder-automations).
+4. Select a name to open its details. To distinguish two people with the same name, check the date and category before selecting **Copy event ID**.
 
-From there you can:
+The overview shows **all enabled events**, independent of your filters. Today and the next period each show up to eight entries and their full count. Search matches names and categories, plus aliases and notes for administrators. Search ranks exact names and aliases first. Category filters ignore case and treat spaces and underscores alike. Add each alias in a separate field so a comma inside an alias stays intact.
 
-- add new events;
-- edit or delete existing events;
-- enable or disable events;
-- mark events as important;
-- choose whether an event should have its own sensor;
-- choose whether an event uses the integration's proactive defaults, custom reminder timing, or no proactive events;
-- search by name, alias, category, or notes;
-- filter and sort the list.
+Only administrators can change records. **Select events** supports bulk changes to enabled status, importance, individual sensors and Assist sharing. The page checkbox selects the current page. Changing filters clears the selection. If another tab changes an event you’re editing, review its current values and either load them or explicitly apply your edits. Applying your edits preserves other fields.
 
-The built-in categories are:
+The panel follows the Home Assistant language and date settings. It includes English and German text and falls back to English for other languages.
 
-- Birthday
-- Anniversary
-- Pet
-- Memorial
-- Holiday
-- Work
-- Name day
-- Custom
+<details>
+<summary>Phone layout and event editor</summary>
 
-Only Home Assistant administrators can create, change, or delete events. Other users can view the collection.
+<img src="docs/images/phone.png" width="270" alt="Annual Events on a narrow phone screen"> <img src="docs/images/editor.png" width="500" alt="Editing a date and choosing reminders in the Annual Events panel">
 
-### Original year
-
-The **Original year** is optional.
-
-For example:
-
-- if you add `7 August` without a year, Annual Events can still tell you when the next occurrence is;
-- if you add `7 August 2000`, it can also calculate the age or anniversary number for later years.
-
-Annual Events does not guess a year when one has not been provided.
+</details>
 
 ## Settings
 
-Go to:
+Open **Settings → Devices & services → Annual Events → Configure**.
 
-**Settings → Devices & services → Annual Events → Configure**
+| Setting | Default | Effect |
+| --- | --- | --- |
+| Leap-day handling | 28 February | Observe 29 February on 28 February, 1 March or only in leap years. |
+| Upcoming count period | 30 days | Count today through the next 1–3,660 days. The panel shows today separately. |
+| Show Annual Events in the sidebar | On | Hiding the panel leaves stored dates, entities, actions and reminders active. |
+| Advance notice days | 7 | Enter whole days from 1 to 366, such as `30, 7, 1`. Leave blank for no advance notices. |
+| Daily occurrence check time | 09:00 | Use the Home Assistant local time zone. |
+| Also emit on the event day | On | Fire a separate day-of event. |
+| Expired reminders after downtime | Replay individually | Replay, skip or summarize past occurrences and advance notices that reached the event date. |
 
-You can change the following options.
-
-### Leap-day handling
-
-For events on **29 February**, choose what should happen in years that do not have a 29 February:
-
-- **Observe on 28 February** — default
-- **Observe on 1 March**
-- **Only in leap years**
-
-The same choice is used throughout the integration, including the panel, sensors, calendar, actions, and LLM tools.
-
-### Upcoming count period
-
-Choose how many days ahead the **Upcoming annual events** sensor should count.
-
-The default is **30 days**.
-
-### Show Annual Events in the sidebar
-
-Turn the dedicated sidebar page on or off.
-
-Hiding the sidebar item does not delete your events or disable the integration, its entities, actions, or occurrence events.
-
-### Advance notice days
-
-Choose one or more local-calendar day offsets before an annual event when Home Assistant should fire an `annual_events_occurrence` event.
-
-Enter comma-separated whole numbers such as `30, 7, 1`. The default is **7 days**.
-
-This does not send a notification by itself. It gives your Home Assistant automations an event they can react to.
-
-### Trigger time
-
-Choose the local time when Annual Events performs its daily occurrence check.
-
-The default is **09:00**.
-
-### Day-of events
-
-When enabled, Annual Events also fires an `annual_events_occurrence` event on the day of the annual event.
-
-This is enabled by default.
-
-### Per-event proactive settings
-
-Each event can either:
-
-- use the integration-wide advance/day-of settings;
-- use its own custom advance-day list and day-of choice; or
-- turn proactive occurrence events off for that event.
-
-These overrides are available when adding or editing an event in the Annual Events page and through the create/update actions.
+Each event can inherit the advance and day-of settings, use custom values or turn reminders off. Turning off reminders keeps the event in the calendar. Disabling an event excludes it from active results, the calendar, Assist, reminders and individual sensors.
 
 ## Home Assistant entities
 
-Annual Events creates several entities automatically.
-
 | Entity | What it shows |
 | --- | --- |
-| `sensor.next_annual_event` | Date of the next enabled annual event |
-| `sensor.next_important_annual_event` | Date of the next enabled event marked important |
-| `sensor.next_annual_event_name` | Name of the next enabled annual event |
+| `sensor.next_annual_event` | Next enabled date |
+| `sensor.next_important_annual_event` | Next enabled date marked important |
+| `sensor.next_annual_event_name` | Name of the next enabled event |
 | `sensor.next_important_annual_event_name` | Name of the next enabled important event |
-| `sensor.upcoming_annual_events` | Number of events within the configured upcoming period |
-| `calendar.annual_events` | Enabled annual events as all-day calendar entries |
+| `sensor.upcoming_annual_events` | Exact number of occurrences in the inclusive horizon |
+| `calendar.annual_events` | Enabled events as all-day entries |
 
-The date and name sensors also include useful attributes such as the event name, date, category, number of days remaining, importance, and occurrence number where available.
-
-For example:
+The date and name sensors include the event ID, date or name, category, days remaining, importance and occurrence number. You can use these values in a template.
 
 ```jinja
 {{ states('sensor.next_annual_event_name') }}
-```
-
-returns the name of the next event.
-
-To get its date:
-
-```jinja
 {{ state_attr('sensor.next_annual_event_name', 'occurrence_date') }}
 ```
 
-### Individual event sensors
+**Create individual sensor** adds a date sensor with a stable unique ID. Renaming the event preserves its identity. Turning off the sensor or disabling the record retains its registry entry. Deleting the record removes the individual sensor.
 
-When editing an event, turn on **Expose individual sensor** if you want that event to have its own date sensor.
-
-This can be useful for dashboards or automations that refer to one specific birthday or anniversary.
-
-The sensor keeps the same internal identity if you later rename the event.
-
-If the event is disabled, its individual sensor is not loaded until the event is enabled again.
-
-## Calendar
-
-`calendar.annual_events` shows enabled annual events as all-day calendar entries.
-
-Because these are recurring yearly dates, Annual Events calculates the actual occurrence for each year rather than storing one fixed future date.
-
-The calendar follows your configured leap-day policy.
+Dates follow Home Assistant’s configured time zone and leap-day policy. Without a starting year, the age is unknown. A date with a known year first appears in that year as occurrence zero. A birthday on 7 August 2000 is occurrence 26 on 7 August 2026. For same-day ties, the next event and the first upcoming event use the same normalized name and ID ordering.
 
 ## Reminder automations
 
-Annual Events can fire a Home Assistant event:
+Annual Events fires `annual_events_occurrence` on the Home Assistant event bus. Choose an automation to send a notification. **Manage** in the panel shows the last completed local date, pending items, retry state and whether catch-up reached its limit.
 
-```text
-annual_events_occurrence
-```
+**Using a blueprint**
 
-This can happen:
+[Download the notification blueprint](blueprints/automation/annual_event_reminder.yaml) and save it under `config/blueprints/automation/annual_events/annual_event_reminder.yaml`. Reload automations and create an automation from **Annual Events reminder**. Choose a notification entity and whether to include advance notices, day-of notices or only important events. If your device provides a notification action without an entity, use the example below.
 
-- at any configured advance interval before an annual event; and
-- on the date itself, if day-of events are enabled.
+### Notify in advance
 
-Individual events can use the integration defaults, custom advance/day-of settings, or disable proactive occurrence events entirely.
-
-This is often the easiest way to build notifications because Annual Events handles the yearly date calculation for you.
-
-### Example: notify in advance
-
-This example sends a notification when an event reaches one of its configured advance-notice dates:
+Replace `notify.notify` with your notification action. The queued automation handles multiple events arriving together. It recomputes calendar days when handling the event and drops expired advance notices.
 
 ```yaml
 alias: Annual event advance reminder
+mode: queued
+max: 25
 triggers:
   - trigger: event
     event_type: annual_events_occurrence
     event_data:
       trigger: advance
-
+variables:
+  remaining: >-
+    {{ (as_datetime(trigger.event.data.occurrence_date).date() - now().date()).days }}
+conditions:
+  - condition: template
+    value_template: "{{ remaining | int > 0 }}"
 actions:
   - action: notify.notify
     data:
       title: Annual event reminder
       message: >-
-        {{ trigger.event.data.name }} is in
-        {{ trigger.event.data.days_until }} days.
+        {{ trigger.event.data.name }} is in {{ remaining }}
+        {{ 'day' if remaining | int == 1 else 'days' }}.
 ```
 
-The event data includes information such as:
+### Delivery details
+
+In this example, the check for 7 September ran on 9 September after two days offline. The original seven-day notice now has five days left.
 
 ```yaml
 event_id: 4df57b76-1f7b-4b6c-80cb-04abb8b8a719
@@ -277,36 +144,36 @@ important: true
 trigger: advance
 days_until: 7
 advance_days: 7
+scheduled_for: "2026-09-07"
+days_remaining: 5
+is_catch_up: true
+delivery_id: "4df57b76-1f7b-4b6c-80cb-04abb8b8a719|2026-09-14|advance|7"
 ```
 
-On the day itself, `trigger` is `today` and `days_until` is `0`.
-
-Annual Events remembers occurrence events it has already fired, so restarting Home Assistant should not cause the same reminder to be fired repeatedly. If Home Assistant was offline across one or more daily checks, startup catch-up can reconcile up to the most recent **31 local due dates**. Older missed checks are deliberately not replayed in bulk.
+- **Timing** follows local calendar days. For a day-of reminder, `trigger` is `today`, `days_until` is zero and `advance_days` is absent. A negative `days_remaining` means the occurrence has passed. `is_catch_up` indicates a later local delivery date.
+- **Startup and clock changes** use the most recent 31 due dates. Delivery waits for Home Assistant to finish starting. A skipped local trigger runs at the first valid minute after the gap. A repeated hour uses the same delivery key. A newly eligible event edited after the trigger can fire immediately.
+- **Expired notices** include past occurrences and advance notices arriving on the event date. Replay emits the original events with the extra timing fields. Skip suppresses expired notices. Summary sends `annual_events_catch_up` with `scheduled_for`, `expired_count` and `delivery_id` for each missed check with expired notices. Future occurrences and current day-of notices still fire normally.
+- **Retries** resume from the last successful check. If a record is disabled, deleted, moved or no longer due before dispatch, the old reminder is dropped. An interrupted write raises a repair issue and retries after a minute.
+- **Duplicates** are possible if Home Assistant stops between dispatch and the final storage acknowledgement. Use `delivery_id` as a deduplication key when repeats matter. Dispatch records an event sent to the bus. An automation or provider can still fail independently.
 
 ## Actions
 
-> This section is mainly for automations, scripts, templates, and more advanced Home Assistant setups. You do not need to use these actions just to manage annual events from the sidebar.
+Call these actions from a script or automation. Use `response_variable` to keep a result for the following steps. User-initiated writes require an administrator. Local automation calls without a user context are supported.
 
-Annual Events provides these Home Assistant actions:
+| Action | Result |
+| --- | --- |
+| `annual_events.create_event` | A new event with a stable `id` |
+| `annual_events.update_event` | The event with only the supplied fields changed |
+| `annual_events.delete_event` | `deleted` and `event_id` |
+| `annual_events.search` | Ranked summaries in `events`, up to 100 |
+| `annual_events.get_upcoming` | Occurrences from today through `days`, up to 100 |
+| `annual_events.get_between` | Inclusive local dates, up to 3,660 days apart and 5,000 results |
+| `annual_events.get_next` | A single `event`, or `null` if none matches |
+| `annual_events.get_for_date` | Occurrences on one local date, up to 5,000 |
 
-- `annual_events.create_event`
-- `annual_events.update_event`
-- `annual_events.delete_event`
-- `annual_events.search`
-- `annual_events.get_upcoming`
-- `annual_events.get_between`
-- `annual_events.get_next`
-- `annual_events.get_for_date`
-
-Create, update, and delete calls made on behalf of a Home Assistant user require an administrator account. Home Assistant system/automation calls without a user context remain supported. The query actions are read-only.
-
-The query actions return response data, which means their results can be stored in a `response_variable` and used later in the same script or automation.
+List responses include `count` for rows returned and `has_more` when additional rows exist. Narrow the date range or category to retrieve smaller sets. Counts on sensors, calendar expansion and scheduled deliveries are independent of these limits.
 
 ### Create an event
-
-You can create events from the Home Assistant automation or script editor.
-
-For example, in **Edit in YAML**:
 
 ```yaml
 action: annual_events.create_event
@@ -320,8 +187,35 @@ data:
   important: true
   enabled: true
   expose_entity: true
+  expose_year: false
+  share_with_assist: false
 response_variable: created_event
 ```
+
+### Find an ID and update a record
+
+Use **Copy event ID** in the panel, `created_event.event.id` from the previous action, the `id` on a search result or `event_id` on a dated occurrence. Check the date and category before choosing a match.
+
+```yaml
+action: annual_events.search
+data:
+  query: John
+  category: birthday
+response_variable: matches
+```
+
+```yaml
+action: annual_events.update_event
+data:
+  event_id: "{{ created_event.event.id }}"
+  expected_updated_at: "{{ created_event.event.updated_at }}"
+  proactive_mode: custom
+  proactive_advance_days: [14, 7, 1]
+  proactive_day_of: true
+response_variable: updated_event
+```
+
+Both `update_event` and `delete_event` accept an optional `expected_updated_at` timestamp to prevent a stale edit. A conflict requires a fresh review. Omit the timestamp only for unconditional changes. Use `null` to clear an optional year, icon or note, and `[]` to clear aliases. Use `"off"` to disable reminders on one event.
 
 ### Get upcoming events
 
@@ -331,12 +225,6 @@ data:
   days: 30
   limit: 10
 response_variable: upcoming_events
-```
-
-The results are available in:
-
-```jinja
-{{ upcoming_events.occurrences }}
 ```
 
 ### Get events between two dates
@@ -351,10 +239,11 @@ data:
 response_variable: annual_events_result
 ```
 
-A response looks like:
+For a single matching event queried on 2 November 2026, the full response would be as follows.
 
 ```yaml
-count: 2
+count: 1
+has_more: false
 occurrences:
   - event_id: 4df57b76-1f7b-4b6c-80cb-04abb8b8a719
     name: Example birthday
@@ -375,14 +264,6 @@ data:
 response_variable: next_event
 ```
 
-The result is available as:
-
-```jinja
-{{ next_event.event }}
-```
-
-If no matching event exists, `next_event.event` is `null`.
-
 ### Get events for one date
 
 ```yaml
@@ -392,21 +273,6 @@ data:
   important_only: false
 response_variable: events_on_date
 ```
-
-The response contains a `count` and an `occurrences` list.
-
-### Updating and deleting events
-
-Updates and deletions use the event's unique `event_id`, rather than its name.
-
-This avoids accidentally changing the wrong event when two events have the same or similar names.
-
-You can find an event ID in places such as:
-
-- the Annual Events panel;
-- search action results;
-- query action results;
-- sensor attributes.
 
 ## More automation examples
 
@@ -432,11 +298,11 @@ actions:
         is in seven days.
 ```
 
-If you only need your configured Annual Events advance notice, the event-triggered example earlier in this README is normally simpler because you do not need to create a separate daily time check.
+Use the event-triggered automation above for multiple reminders on the same day.
 
 ### Notify on the day of an individually exposed event
 
-Replace the entity ID below with your own individual event sensor:
+Use the entity ID of your own individual event sensor.
 
 ```yaml
 alias: Birthday this morning
@@ -455,186 +321,104 @@ actions:
       message: "Mum's birthday is today."
 ```
 
+
 ### Announce the next event
 
-Replace the TTS and media-player entities with your own:
+Replace the TTS and media player entities with your own. This script ends quietly when there is no match and can find a leap-day event more than a year away.
 
 ```yaml
 sequence:
-  - action: annual_events.get_upcoming
-    data:
-      days: 366
-      limit: 1
-    response_variable: next_events
-
+  - action: annual_events.get_next
+    response_variable: result
+  - condition: template
+    value_template: "{{ result.event is not none }}"
   - action: tts.speak
     target:
       entity_id: tts.home_assistant_cloud
     data:
       media_player_entity_id: media_player.kitchen
       message: >-
-        {% set event = next_events.occurrences[0] %}
-        The next annual event is {{ event.name }}
-        on {{ event.occurrence_date }}.
+        The next annual event is {{ result.event.name }}
+        on {{ result.event.occurrence_date }}.
 ```
 
 ## Voice and LLM access
 
-On Home Assistant versions that support integration-provided LLM tools, Annual Events provides read-only tools that allow a compatible assistant to look up your events.
+On Home Assistant 2026.8 and later, turn on **Share with Assist** for each event you want a compatible assistant to find. Both existing and new records default to unshared. These read-only tools are contributed to the Assist API while the integration is loaded.
 
-Examples of questions include:
+| Tool | Example question |
+| --- | --- |
+| `annual_events__search_annual_events` | “How old will Alex be on their next birthday?” |
+| `annual_events__get_upcoming_annual_events` | “Which important dates are coming up?” |
+| `annual_events__get_annual_events_between` | “What happens between 1 December and 10 January?” |
 
-- "When is Mum's birthday?"
-- "How old will Mum be on her next birthday?"
-- "What important events are coming up?"
-- "What events are between 1 December and 10 January?"
-
-Names and aliases can both be used when searching.
-
-If you did not provide an original year, Annual Events will not guess an age or anniversary number.
-
-### Available LLM tools
-
-- `search_annual_events`
-- `get_upcoming_annual_events`
-- `get_annual_events_between`
-
-These tools are read-only. An LLM cannot create, edit, or delete annual events through them.
-
-LLM tools require Home Assistant **2026.8 or newer**. The rest of Annual Events works on Home Assistant **2026.7 or newer**.
-
-## How dates are calculated
-
-Annual Events stores the month and day for every event. The original year is optional.
-
-All calculations use the timezone configured in Home Assistant.
-
-Date-range queries include both the start and end date and can cross New Year.
-
-For an event with an original year, the original date is treated as occurrence number `0`.
-
-For example, an event beginning on 7 August 2000 has:
-
-- occurrence `0` in 2000;
-- occurrence `1` in 2001;
-- occurrence `26` in 2026.
-
-For birthdays, the occurrence number therefore matches the person's age on that birthday.
+The tools match aliases for shared records but never return the alias list or notes. They can provide event names, categories, IDs, dates, days remaining and occurrence numbers. Your configured assistant may send the result to an external model. Home Assistant entity exposure is separate. Review calendar and sensor exposure in your assistant settings too.
 
 ## Privacy and storage
 
-Annual Events is designed to keep its data inside Home Assistant.
+Annual Events writes to Home Assistant’s local storage and sends no analytics. Treat event names, dates, categories and ages as household information. You can infer an original year from the date and age.
 
-- It makes no network requests.
-- It includes no analytics or telemetry.
-- Event records are stored in Home Assistant's `.storage` directory.
-- Home Assistant backups normally include this data.
-- Diagnostics do not include event names, aliases, notes, exact dates, or original years.
+| Audience | Information available |
+| --- | --- |
+| Administrators | Full editor, notes, alias search, disabled records, settings and exports |
+| Signed-in readers | Summaries and IDs for enabled events, category and name search, dates, ages and important status |
+| Actions | Queries return summaries. Administrators and system calls can also search aliases and disabled records. Mutation responses may contain the full record. |
+| Entities and event bus | Event details and occurrence numbers. Individual sensors include the raw year only when selected. Notes and aliases are omitted. |
+| Diagnostics | Options, last check date, delivery health and aggregate counts. Custom categories are combined under `other`. |
 
-The main event data is stored under:
+Backups, downloaded JSON, action inputs, automation traces and historical Home Assistant records can contain personal details. Removing a field now does not erase older copies. Protect these files and avoid storing sensitive information in notes.
 
-```text
-.storage/annual_events.events
-```
+### Backup, import and removal
 
-Annual Events also stores a small delivery record so that advance/day-of events are not repeatedly fired after restarts.
+- Choose **Manage → Download JSON backup** for a portable file with IDs, notes, aliases, reminder overrides and sharing choices. Use a Home Assistant backup for integration settings, entity customizations and delivery history.
+- Choose a JSON export, select how to handle matching IDs and click **Preview import**. Check the add, update, skip, Assist and sensor counts before importing. The default keeps existing IDs unchanged. Replacement updates matching records, preserves creation time and records a fresh edit timestamp. Names can repeat. Duplicate IDs within the file and malformed records reject the entire import. Records absent from the file are always retained.
+- Imported enabled records can trigger reminders. A fresh home without their delivery history may send a reminder already sent elsewhere.
+- Removing the integration retains the local collection and reminder history for re-addition. To clear them intentionally, first download a backup, then choose **Manage → Erase local events and history**, enter `ERASE` and confirm. This clears event and reminder contents, retaining only the empty storage structure and collection identity. It does not erase Home Assistant history, exports or older backups.
 
-Do not manually edit Annual Events files in `.storage` while Home Assistant is running.
+### Recovering damaged storage
 
-If the stored event data cannot be read, Annual Events fails setup rather than silently replacing the collection with an empty one.
+1. Stop editing and check **Settings → System → Repairs**. If only some rows are valid, the collection is read-only and reminders are paused. An unreadable or missing established collection blocks setup.
+2. Preserve the current files, any `.corrupt.*` copies and your most recent Home Assistant backup. Check disk space and permissions before restoring.
+3. Restore a known good Home Assistant backup. For a selective file restore, stop Home Assistant first. Keep `.storage/annual_events.events`, `.storage/annual_events.collection` and `.storage/annual_events.deliveries.<owner>` from the same snapshot. The owner is the collection’s retained original entry ID. Backups from 1.2.1 predate the collection identity file.
+4. Start Home Assistant and check the event count, custom sensor labels and reminder status. Compare newer records with the preserved copies before merging them. Restoring old reminder history can repeat later deliveries.
+
+Never edit live `.storage` files. Annual Events verifies atomic writes before acknowledging saves. If a browser loses its connection mid-save, refresh and check whether the event was saved before creating another copy.
 
 ## Troubleshooting
 
-### Annual Events is missing from the sidebar
-
-Check that **Show Annual Events in the sidebar** is enabled under the integration's **Configure** options.
-
-If it is enabled, try:
-
-1. reloading the integration; and
-2. refreshing or hard-refreshing the Home Assistant browser/app view.
-
-### An individual event sensor is missing
-
-The event must have both:
-
-- **Enabled** turned on; and
-- **Expose individual sensor** turned on.
-
-### Age or anniversary number is missing
-
-Add the real **Original year** to the event.
-
-If the year is unknown, Annual Events intentionally leaves the age or anniversary number blank rather than guessing.
-
-### A 29 February event appears on an unexpected date
-
-Check **Leap-day handling** under the integration's **Configure** options.
-
-### An update or delete action says the event ID is unknown
-
-Update and delete actions require the event's exact `event_id`.
-
-You can retrieve it from the panel, an action response, a search result, or relevant sensor attributes.
-
-### Setup fails after storage damage
-
-Restore `.storage/annual_events.events` from a Home Assistant backup.
-
-Annual Events deliberately does not overwrite unreadable stored data with an empty collection.
-
-## Advanced technical information
-
-The Annual Events frontend communicates with the integration through authenticated Home Assistant WebSocket commands.
-
-Read operations are available to authenticated users. Create, update, and delete operations are checked on the backend and require a Home Assistant administrator account.
-
-The WebSocket command namespace is `annual_events/` and includes:
-
-- `list`
-- `get`
-- `create`
-- `update`
-- `delete`
-- `search`
-- `upcoming`
-- `between`
-- `settings`
-
-Range and result sizes are bounded to protect Home Assistant from accidentally expensive requests. The `between` command is limited to 3,660 days and 5,000 results.
-
-Individual event sensors use the event's stable internal ID, so renaming an event does not create a new entity identity.
+| Symptom | Check |
+| --- | --- |
+| Sidebar entry missing | Enable **Show Annual Events in the sidebar**, reload the integration and refresh the browser. |
+| Individual sensor unavailable | Confirm both **Enabled** and **Create individual sensor** are selected. |
+| No notification | Check **Manage**, the integration time zone, the event’s schedule and your automation trace. A dispatched event needs a listening automation. |
+| Age missing or leap date unexpected | Check the original year and leap-day policy. |
+| Unknown event ID | Open the event and choose **Copy event ID**. Use `id` for a record and `event_id` on an occurrence. |
+| Saved but unable to refresh | **Retry** only reads the list. It does not resend the change. |
 
 ## Development
 
-The current Home Assistant development stack for this repository uses Python 3.14.
+The build-free panel communicates with authenticated Home Assistant WebSocket commands under `annual_events/`. Reads include `settings`, `overview`, `list`, `get`, `search`, `upcoming` and `between`. The `subscribe` command sends invalidation signals without personal data. Only administrators can call `create`, `update`, `delete`, `bulk`, `export`, `import` or `erase`. Use the same `revision` for all pages in a snapshot and compare `local_date` across list and overview.
+
+Use Python 3.14 on Linux and Node.js 24. The development extra pins the reference Core and its matching test dependencies.
 
 ```bash
 python -m venv .venv
 source .venv/bin/activate
 python -m pip install --upgrade pip
 python -m pip install ".[dev]"
-
+python -m pip check
 ruff format --check .
 ruff check .
-node --check custom_components/annual_events/frontend/annual-events-panel.js
+for module in custom_components/annual_events/frontend/*.js; do node --check "$module" || exit 1; done
 mypy custom_components/annual_events
-pytest --cov=custom_components.annual_events
+pytest --cov=custom_components.annual_events --cov-report=term-missing
 ```
 
-The frontend is checked into the repository and does not require a Node.js build.
-
-CI also runs Home Assistant hassfest and HACS repository validation.
+[CI](.github/workflows/ci.yml) also runs minimum and newer Core tests, hassfest, HACS validation and [live browser checks](tests_live/README.md). Live checks use a separate environment because the test plugin may lag Core releases.
 
 ## Current limitations
 
-- English is currently the only included translation.
-- LLM access is read-only.
-- JSON, CSV, ICS, and vCard import/export are not currently included.
-- External holiday providers and country holiday APIs are not included.
-- Screenshots are not yet available.
-
-Possible future improvements include import/export, additional translations, bulk editing, other import formats, and carefully permissioned write tools for LLM integrations.
+JSON transfers cover Annual Events records only. CSV, ICS, vCard and external holiday providers are outside this integration. The panel includes English and German. Home Assistant configuration flows and action descriptions currently use English.
 
 ## License
 
