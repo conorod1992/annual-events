@@ -148,7 +148,7 @@ async def _async_setup_frontend(hass: HomeAssistant, entry: AnnualEventsConfigEn
     if not hass.data.get(_DATA_FRONTEND_REGISTERED):
         frontend_dir = Path(__file__).parent / "frontend"
         await hass.http.async_register_static_paths(
-            [StaticPathConfig(PANEL_STATIC_URL, str(frontend_dir), True)]
+            [StaticPathConfig(PANEL_STATIC_URL, str(frontend_dir), False)]
         )
         hass.data[_DATA_FRONTEND_REGISTERED] = True
 
