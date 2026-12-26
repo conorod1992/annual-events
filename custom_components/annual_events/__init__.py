@@ -43,10 +43,14 @@ _DATA_WEBSOCKET_REGISTERED = f"{DOMAIN}_websocket_registered"
 async def async_setup_entry(hass: HomeAssistant, entry: AnnualEventsConfigEntry) -> bool:
     """Set up Annual Events from a config entry."""
     storage = AnnualEventsStorage(hass)
-    manager = AnnualEventsManager(
-        storage,
-        lambda: async_dispatcher_send(hass, SIGNAL_UPDATED),
-    )
+
+    @callback
+    def changed() -> None:
+        if manager.incomplete:
+            _storage_issue(hass)
+        async_dispatcher_send(hass, SIGNAL_UPDATED)
+
+    manager = AnnualEventsManager(storage, changed)
     try:
         await manager.async_load()
         owner = None if manager.incomplete else await storage.async_initialize(entry.entry_id)

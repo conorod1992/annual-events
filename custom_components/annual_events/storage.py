@@ -11,7 +11,7 @@ from homeassistant.core import CoreState, HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.storage import Store
 
-from .const import COLLECTION_KEY, STORAGE_KEY, STORAGE_VERSION
+from .const import COLLECTION_KEY, DELIVERY_STORAGE_KEY, STORAGE_KEY, STORAGE_VERSION
 
 
 class StorageWriteError(HomeAssistantError):
@@ -57,7 +57,13 @@ async def async_save_verified(
         reader = Store[dict[str, Any]](
             hass, store.version, store.key, minor_version=store.minor_version, read_only=True
         )
-        if await reader.async_load() != data:
+        try:
+            actual = await reader.async_load()
+        except Exception as err:
+            raise StorageWriteError(
+                "Annual Events could not read back the save. Reload and check before retrying."
+            ) from err
+        if actual != data:
             raise StorageWriteError(
                 "Annual Events could not verify the saved data. Check storage and reload before retrying."
             )
@@ -65,10 +71,14 @@ async def async_save_verified(
     # Once the executor write has been issued it may complete even if the caller
     # disconnects. Keep the writer lock until its outcome is known.
     job = hass.async_create_task(write_and_check(), "annual_events_verified_save")
-    try:
-        await asyncio.shield(job)
-    except asyncio.CancelledError:
-        await job
+    while not job.done():
+        try:
+            await asyncio.shield(job)
+        except asyncio.CancelledError:
+            # A second cancellation (e.g. disconnect followed by reload) must
+            # not propagate through an unshielded await to the executor task.
+            continue
+    job.result()
 
 
 class AnnualEventsStorage:
@@ -83,11 +93,16 @@ class AnnualEventsStorage:
 
     async def async_load(self) -> list[dict[str, Any]]:
         """Never replace a missing established collection with an empty file."""
+        self._new = False
         identity = await async_load_checked(self._hass, self._identity)
+        if self._owner and identity is None:
+            raise ValueError("The collection identity is missing")
         if identity is not None:
             owner = identity.get("delivery_owner") if isinstance(identity, dict) else None
             if not isinstance(owner, str) or not re.fullmatch(r"[a-zA-Z0-9_-]+", owner):
                 raise ValueError("Invalid collection identity")
+            if not isinstance(identity.get("history_ready", False), bool):
+                raise ValueError("Invalid collection history marker")
             self._owner = owner
         data = await async_load_checked(self._hass, self._store)
         if data is None:
@@ -98,6 +113,7 @@ class AnnualEventsStorage:
         if (
             not isinstance(data, dict)
             or not isinstance(data.get("events"), list)
+            or isinstance(data.get("schema_version"), bool)
             or data.get("schema_version", STORAGE_VERSION) != STORAGE_VERSION
         ):
             raise ValueError("Annual Events storage has an invalid top-level structure")
@@ -107,7 +123,20 @@ class AnnualEventsStorage:
         """Adopt the legacy entry's existing ledger without copying any reminders."""
         if self._owner is None:
             if self._new:
+                # The previous release could write a daily checkpoint before
+                # anyone created their first event. A real delivery or pending
+                # item, however, requires an earlier collection.
+                ledger = await async_load_checked(
+                    self._hass, private_store(self._hass, f"{DELIVERY_STORAGE_KEY}.{entry_id}")
+                )
+                if ledger is not None and (
+                    not isinstance(ledger, dict)
+                    or ledger.get("deliveries") != {}
+                    or ledger.get("pending", {}) != {}
+                ):
+                    raise ValueError("Legacy Annual Events collection is missing")
                 await self.async_save([])
+                self._new = False
             await async_save_verified(self._hass, self._identity, {"delivery_owner": entry_id})
             self._owner = entry_id
         return self._owner

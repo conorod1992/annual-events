@@ -32,6 +32,7 @@ from .models import (
     EventValidationError,
     category_key,
 )
+from .storage import StorageWriteError
 from .transfer import export_events, prepare_import
 
 if TYPE_CHECKING:
@@ -76,6 +77,7 @@ class AnnualEventsManager:
         self._notify = notify
         self._events: dict[str, AnnualEvent] = {}
         self._invalid_storage_record_count = 0
+        self._unverified = False
         self._lock = asyncio.Lock()
         self._closing = False
         self.revision = uuid4().hex
@@ -119,7 +121,7 @@ class AnnualEventsManager:
     @property
     def incomplete(self) -> bool:
         """A read-only subset is unsafe for pruning or reminder checkpoints."""
-        return self._invalid_storage_record_count != 0
+        return self._unverified or self._invalid_storage_record_count != 0
 
     async def async_drain(self) -> None:
         """Reject new requests and wait for an in-flight write before unloading."""
@@ -134,6 +136,10 @@ class AnnualEventsManager:
     def _ensure_storage_writable(self, revision: str | None = None) -> None:
         if self._closing:
             raise HomeAssistantError("Annual Events is reloading. Retry after it is ready.")
+        if self._unverified:
+            raise StorageIntegrityError(
+                "The last save could not be verified. Reload and check your events before retrying."
+            )
         if self.incomplete:
             raise StorageIntegrityError(_STORAGE_INTEGRITY_MESSAGE)
         if revision is not None and revision != self.revision:
@@ -156,13 +162,34 @@ class AnnualEventsManager:
 
     async def _commit(self, snapshot: dict[str, AnnualEvent]) -> None:
         """Readers continue to see the last committed snapshot throughout I/O."""
-        await self._storage.async_save([event.to_dict() for event in snapshot.values()])
+        try:
+            await self._storage.async_save([event.to_dict() for event in snapshot.values()])
+        except StorageWriteError:
+            # Losing the read-back is different from a failed replacement.
+            # A later write from stale memory could erase a successful save.
+            if not await self._previous_snapshot_intact():
+                self._unverified = True
+                self.revision = uuid4().hex
+                if self.coordinator:
+                    self.coordinator.async_stop()
+                self._notify()
+            raise
         self._publish(snapshot)
         try:
             self._notify()
         except Exception:
             # The save already succeeded. Retrying a successful create duplicates it.
             _LOGGER.exception("Saved Annual Events but could not refresh listeners")
+
+    async def _previous_snapshot_intact(self) -> bool:
+        try:
+            rows = await self._storage.async_load()
+            return (
+                len(rows) == len(self._events)
+                and {event.id: event for event in map(AnnualEvent.from_dict, rows)} == self._events
+            )
+        except Exception:
+            return False
 
     async def async_create_event(self, data: dict[str, Any]) -> AnnualEvent:
         event = AnnualEvent.create(data)
@@ -486,6 +513,6 @@ class AnnualEventsManager:
             "important_count": sum(event.important for event in events),
             "exposed_entity_count": sum(event.expose_entity for event in events),
             "invalid_storage_record_count": self._invalid_storage_record_count,
-            "storage_mutations_blocked": bool(self._invalid_storage_record_count),
+            "storage_mutations_blocked": self.incomplete,
             "category_counts": dict(sorted(categories.items())),
         }

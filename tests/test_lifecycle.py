@@ -13,6 +13,7 @@ from homeassistant.util.json import SerializationError
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.annual_events.const import (
+    COLLECTION_KEY,
     DELIVERY_STORAGE_KEY,
     DOMAIN,
     EVENT_OCCURRENCE,
@@ -408,9 +409,10 @@ async def test_cancellation_after_io_starts_finishes_the_commit(
     task = asyncio.create_task(job)
     try:
         await asyncio.wait_for(started.wait(), 5)
-        task.cancel()
-        await asyncio.sleep(0)
-        assert not task.done()
+        for _ in range(2):
+            task.cancel()
+            await asyncio.sleep(0)
+            assert not task.done()
         assert manager.async_list_events() == [original]
     finally:
         release.set()
@@ -437,7 +439,14 @@ async def test_unload_before_started_never_dispatches(hass, hass_storage, freeze
 
 
 @pytest.mark.parametrize(
-    "envelope", [{"events": {}}, {"events": [], "schema_version": 2}, [], {"missing": True}]
+    "envelope",
+    [
+        {"events": {}},
+        {"events": [], "schema_version": 2},
+        {"events": [], "schema_version": True},
+        [],
+        {"missing": True},
+    ],
 )
 async def test_invalid_collection_envelope_is_not_overwritten(hass, hass_storage, envelope):
     hass_storage[STORAGE_KEY] = {"version": 1, "data": envelope}
@@ -446,3 +455,58 @@ async def test_invalid_collection_envelope_is_not_overwritten(hass, hass_storage
     assert not await hass.config_entries.async_setup(entry.entry_id)
     assert hass_storage[STORAGE_KEY]["data"] == envelope
     assert ir.async_get(hass).async_get_issue(DOMAIN, "collection_integrity")
+
+
+@pytest.mark.parametrize("kind", ["deliveries", "pending", "checkpoint"])
+async def test_legacy_missing_collection_and_empty_first_use(hass, hass_storage, kind):
+    entry = MockConfigEntry(domain=DOMAIN, data={}, options={})
+    entry.add_to_hass(hass)
+    key = f"{DELIVERY_STORAGE_KEY}.{entry.entry_id}"
+    row = new_row()
+    delivery_id = f"{row.id}|2026-08-10|today|-"
+    legacy = {"deliveries": {}, "pending": {}, "last_reconciled_date": "2026-08-10"}
+    if kind == "pending":
+        legacy["pending"][delivery_id] = {"delivered_on": "2026-08-10", "payload": {}}
+    elif kind == "deliveries":
+        legacy["deliveries"][delivery_id] = "2026-08-10"
+    hass_storage[key] = {"version": 1, "data": legacy}
+    started = await hass.config_entries.async_setup(entry.entry_id)
+    if kind == "checkpoint":
+        assert started
+        assert hass_storage[STORAGE_KEY]["data"]["events"] == []
+        assert hass_storage[COLLECTION_KEY]["data"]["delivery_owner"] == entry.entry_id
+    else:
+        assert not started
+        assert STORAGE_KEY not in hass_storage and COLLECTION_KEY not in hass_storage
+        assert hass_storage[key]["data"] == legacy
+        assert ir.async_get(hass).async_get_issue(DOMAIN, "collection_integrity")
+
+
+async def test_readback_failure_after_replacement_requires_reload(hass, hass_storage, monkeypatch):
+    """Simulate a successful write and losing the read-back acknowledgement."""
+    entry = MockConfigEntry(domain=DOMAIN, data={}, options={})
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    manager = entry.runtime_data
+    storage = manager._storage
+    real_save = storage.async_save
+
+    async def lost_response(records):
+        await real_save(records)
+        raise StorageWriteError("Lost acknowledgement")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(storage, "async_save", lost_response)
+        with pytest.raises(StorageWriteError):
+            await manager.async_create_event({"name": "Safely written", "month": 12, "day": 30})
+    assert manager.incomplete and not manager.async_list_events()
+    assert manager.diagnostics_counts()["storage_mutations_blocked"]
+    assert ir.async_get(hass).async_get_issue(DOMAIN, "collection_integrity")
+    with pytest.raises(HomeAssistantError, match="Reload"):
+        await manager.async_create_event({"name": "Overwrite", "month": 1, "day": 1})
+    assert [r["name"] for r in hass_storage[STORAGE_KEY]["data"]["events"]] == ["Safely written"]
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    assert [r.name for r in entry.runtime_data.async_list_events()] == ["Safely written"]
+    assert not entry.runtime_data.incomplete
+    assert not ir.async_get(hass).async_get_issue(DOMAIN, "collection_integrity")
