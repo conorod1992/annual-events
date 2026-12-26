@@ -222,6 +222,10 @@ const labels = {
     "Includes all events, notes and sharing choices. Store it safely. Use a Home Assistant backup for settings and reminder history.",
     "Enthält alle Termine, Notizen und Freigaben. Sicher aufbewahren. Nutze für Einstellungen und Erinnerungsverlauf eine Home Assistant-Sicherung.",
   ],
+  legacyBackup: [
+    "Before importing into a new collection, check rows {rows} for names over 120 characters or 31 December 9999. Keep a full Home Assistant backup.",
+    "Prüfe vor dem Import in eine neue Sammlung die Zeilen {rows} auf Namen mit über 120 Zeichen oder den 31. Dezember 9999. Bewahre eine vollständige Home Assistant-Sicherung auf.",
+  ],
   file: ["Import an Annual Events backup", "Annual Events-Sicherung importieren"],
   duplicates: ["When the ID already exists", "Bei vorhandener ID"],
   skip: ["Keep existing event", "Vorhandenen Termin behalten"],

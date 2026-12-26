@@ -115,6 +115,8 @@ async def test_legacy_long_names_and_last_date_are_readable(hass, freezer):
     old.update(name="x" * 256, month=12, day=31, year=9999)
     _, manager = await attach_collection(hass, [old])
     assert not manager.incomplete
+    backup = manager.export()
+    assert backup["events"][0]["name"] == old["name"] and backup["review_before_import"] == [1]
     assert AnnualEventsCalendar(hass, manager).event is None
     assert len(NextAnnualEventNameSensor(hass, manager, important_only=False).native_value) <= 255
     edited = await manager.async_update_event(old["id"], {"important": True})
@@ -122,6 +124,7 @@ async def test_legacy_long_names_and_last_date_are_readable(hass, freezer):
     assert (
         await manager.async_update_event(old["id"], {"name": "Repaired", "year": 70})
     ).name == "Repaired"
+    assert manager.export()["review_before_import"] == []
 
 
 @pytest.mark.parametrize("year", [1, 70, 99, 100, 9999, None])

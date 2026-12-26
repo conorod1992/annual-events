@@ -81,6 +81,14 @@ export class ManageDialog extends PanelDialog {
     this.setBusy(true);
     try {
       const data = await this.panel.call({ type: "annual_events/export" });
+      const review = data.review_before_import || [];
+      if (review.length) {
+        this.error(
+          this.t("legacyBackup", {
+            rows: review.slice(0, 8).join(", ") + (review.length > 8 ? "…" : ""),
+          })
+        );
+      }
       const url = URL.createObjectURL(
         new Blob([JSON.stringify(data, null, 2)], { type: "application/json" })
       );

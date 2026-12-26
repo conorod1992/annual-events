@@ -15,10 +15,19 @@ IMMUTABLE_FIELDS = {"id", "created_at", "updated_at"}
 
 def export_events(records: list[AnnualEvent]) -> dict[str, Any]:
     """Return a versioned, round-trippable JSON object for administrator download."""
+    review: list[int] = []
+    for index, event in enumerate(records, 1):
+        try:
+            event.validate_new_values()
+        except EventValidationError:
+            # Older collections may contain values that cannot be created now.
+            # Keep the original text and IDs intact and identify them for repair.
+            review.append(index)
     return {
         "domain": DOMAIN,
         "version": EXPORT_VERSION,
         "events": [event.to_dict() for event in records],
+        "review_before_import": review,
     }
 
 
