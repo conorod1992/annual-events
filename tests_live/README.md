@@ -39,6 +39,6 @@ The browser checks use headless desktop engines at multiple widths. These tests 
 
 ## Other test environments
 
-Use the [development setup](../README.md#development) for the reference pytest suite. To check a different Core version, create another fresh virtual environment, install `requirements/core-7.txt` or `requirements/core-10.txt`, then run `python -m pip check` and `python -m pytest -rs`. The optional Assist module is skipped when the host does not provide it. Change the Core, frontend, pytest plugin and related constraints together when updating the matrix.
+Use the [development setup](../README.md#development) for the reference pytest suite. To check a different Core version, create another fresh virtual environment, install `requirements/core-7.txt`, `requirements/core-9.txt` or `requirements/core-10.txt`, then run `python -m pip check` and `python -m pytest -rs`. The optional Assist module is skipped when the host does not provide it. Change the Core, frontend, pytest plugin and related constraints together when updating the matrix.
 
 Run `python -m pytest tests/benchmark_panel.py --log-cli-level=INFO` in the reference environment for local latency samples. It uses 100, 500, 2,000 and 5,000 synthetic records, a mock WebSocket sink and memory storage. Each row reports the first sample and the median and 95th percentile of the following 20 calls. The combined panel measurement follows list and search. Treat these numbers as comparative measurements on the same machine. They exclude transport, disk and rendering time.

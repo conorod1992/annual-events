@@ -149,12 +149,16 @@ async def test_assist_defaults(hass, freezer, name, fields, invalid, caplog):
     if hasattr(llm, "ToolAnnotations"):
         assert tool.annotations.read_only and tool.annotations.idempotent
         assert not tool.annotations.open_world and not tool.annotations.destructive
+    # Use the serializer paired with Core's own custom_serializer sentinel.
+    # Core 2026.9 imports to_openapi directly. Later versions import the module.
     if hasattr(llm, "probatio"):
-        schema = llm.probatio.to_openapi(tool.parameters, custom_serializer=api.custom_serializer)
+        convert = llm.probatio.to_openapi
+    elif hasattr(llm, "to_openapi"):
+        convert = llm.to_openapi
     else:
         from voluptuous_openapi import convert
 
-        schema = convert(tool.parameters, custom_serializer=api.custom_serializer)
+    schema = convert(tool.parameters, custom_serializer=api.custom_serializer)
     assert schema["properties"]["limit"]["type"] == "integer"
     response = await api.async_call_tool(llm.ToolInput(name, tool.parameters(fields)))
     minimal = await api.async_call_tool(llm.ToolInput(name, fields))

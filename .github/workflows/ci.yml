@@ -46,7 +46,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        core: [7, 10]
+        core: [7, 9, 10]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
